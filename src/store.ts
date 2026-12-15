@@ -21,6 +21,8 @@ export interface RecoveryJournal {
 export interface StoreIO {
   read(path: string): Promise<string | null>;
   write(path: string, before: string | null, after: string | null): Promise<void>;
+  /** Stable until this file changes. Undefined disables cross-operation caching. */
+  markdownRevision?(path: string): unknown;
   listMarkdown(): Promise<string[]>;
   loadData(): Promise<StoredState | null>;
   saveData(state: StoredState): Promise<void>;

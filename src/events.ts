@@ -5,7 +5,7 @@ import { resolveDailySettings, resolveWeeklySettings, resolveWeekRules } from '.
 import { pathKey, type NoteLink } from './state';
 import { CalendarStore, type PlannedWrite } from './store';
 import type { CalendarEvent, Interval, PluginSettings } from './types';
-import { adoptEventFrontmatter, assertValidFrontmatter, detachEventFrontmatter, eventBullet, eventBulletText, hasEventBullet, managedEventKeys, newEventNote, parseEventNote, removeDuplicateEventNoteTitle, removeEventBullets, restoreEventFrontmatter, upsertEventBullet, validateEventInterval, validateInterval, writeEventFrontmatter } from './notes';
+import { type ParsedEventNote, adoptEventFrontmatter, assertValidFrontmatter, detachEventFrontmatter, eventBullet, eventBulletText, hasEventBullet, managedEventKeys, newEventNote, parseEventNote, removeDuplicateEventNoteTitle, removeEventBullets, restoreEventFrontmatter, upsertEventBullet, validateEventInterval, validateInterval, writeEventFrontmatter } from './notes';
 import { matchNotesToEvents, mergeNoteText, noteEvent, summaryMessage, type EventNoteProblem, type NoteFacts, type NoteReference } from './note-problems';
 
 /**
@@ -73,22 +73,50 @@ export class EventNoteService {
     return next;
   }
 
-  private async findEventPath(id: string): Promise<string | null> {
-    const matches: string[] = [];
-    for (const path of await this.store.io.listMarkdown()) {
-      const content = await this.store.io.read(path);
-      if (content === null || !content.includes('event_id:')) continue;
-      try { if (parseEventNote(content, path)?.id === id) matches.push(path); }
-      catch { /* malformed notes are reported by scanEvents */ }
+  // Never cache note bodies. Plans and orphan adoption read their targets afresh.
+  private readonly identities = new Map<string, { revision: unknown; note: ParsedEventNote | null }>();
+
+  private async findEventPath(id: string, visit?: (path: string, note: ParsedEventNote) => void): Promise<string | null> {
+    const io = this.store.io;
+    const paths = await io.listMarkdown();
+    const notes = new Array<ParsedEventNote | null>(paths.length);
+    let next = 0;
+    // Bound cold-start I/O and keep vault order for the duplicate chooser.
+    const worker = async () => {
+      while (next < paths.length) {
+        const index = next++;
+        const path = paths[index];
+        const revision = io.markdownRevision?.(path);
+        const cached = this.identities.get(path);
+        if (cached && cached.revision === revision) {
+          notes[index] = cached.note;
+          continue;
+        }
+        const content = await io.read(path);
+        let note: ParsedEventNote | null = null;
+        try { if (content?.includes('event_id:')) note = parseEventNote(content, path); }
+        catch { /* malformed notes are reported by scanEvents */ }
+        if (revision !== undefined && (note || !content?.includes('event_id:'))) this.identities.set(path, { revision, note });
+        notes[index] = note;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, paths.length) }, worker));
+    let match: string | null = null;
+    for (const [index, note] of notes.entries()) {
+      if (!note) continue;
+      visit?.(paths[index], note);
+      if (note.id !== id) continue;
+      if (match !== null) throw new Error(`Duplicate event_id ${id}; review the Event Notes before writing.`);
+      match = paths[index];
     }
-    if (matches.length > 1) throw new Error(`Duplicate event_id ${id}; review the Event Notes before writing.`);
-    return matches[0] ?? null;
+    return match;
   }
 
-  private async availableEventPath(event: CalendarEvent): Promise<string> {
-    const previous = await this.findEventPath(event.id);
+  private async availableEventPath(event: CalendarEvent, found?: string | null): Promise<string> {
+    const previous = found === undefined ? await this.findEventPath(event.id) : found;
     // The linked path is authoritative while it still holds this event's note.
     const linked = this.store.state.noteLinks[event.id]?.eventPath;
+    if (linked && linked === previous) return linked;
     const linkedContent = linked ? await this.store.io.read(linked) : null;
     if (linked && linkedContent) {
       try { if (parseEventNote(linkedContent, linked)?.id === event.id) return linked; }
@@ -184,11 +212,17 @@ export class EventNoteService {
     const orphans: Orphan[] = [];
     const lost: LostNote[] = [];
     const markdownPaths = await this.store.io.listMarkdown();
-    for (const remembered of this.lastValid.keys()) if (!markdownPaths.includes(remembered)) this.lastValid.delete(remembered);
+    const present = new Set(markdownPaths);
+    for (const path of this.identities.keys()) if (!present.has(path)) this.identities.delete(path);
+    for (const remembered of this.lastValid.keys()) if (!present.has(remembered)) this.lastValid.delete(remembered);
     for (const path of markdownPaths) {
+      const revision = this.store.io.markdownRevision?.(path);
+      const cached = this.identities.get(path);
+      if (cached && cached.revision === revision && !cached.note && !this.lastValid.has(path)) continue;
       const content = await this.store.io.read(path);
       if (content === null) continue;
       if (!content.includes('event_id:')) {
+        if (revision !== undefined) this.identities.set(path, { revision, note: null });
         const remembered = this.lastValid.get(path);
         // A note the user relinked away from is no longer this event's.
         const moved = remembered && this.store.state.noteLinks[remembered.id] && this.store.state.noteLinks[remembered.id].eventPath !== path;
@@ -199,6 +233,7 @@ export class EventNoteService {
       try {
         const note = parseEventNote(content, path);
         if (!note) continue;
+        if (revision !== undefined) this.identities.set(path, { revision, note });
         // Reconnected after this loop, together with any copies of the same note.
         if (note.source && note.uid && !note.id.startsWith('local|') && !configured.has(note.source)
           && !this.store.state.sourceCaches[note.source]?.accepted[note.id]) {
@@ -605,9 +640,13 @@ export class EventNoteService {
   }
 
   async planEventWrites(event: CalendarEvent, options: { addMissing?: boolean } = {}): Promise<EventWritePlan> {
+    return this.planWithLookup(event, options);
+  }
+
+  private async planWithLookup(event: CalendarEvent, options: { addMissing?: boolean }, found?: string | null): Promise<EventWritePlan> {
     validateEventInterval(event);
     const settings = this.getSettings();
-    const notePath = await this.availableEventPath(event);
+    const notePath = await this.availableEventPath(event, found);
     await this.assertPathType(notePath, 'event', event.id);
     const noteBefore = await this.store.io.read(notePath);
     let parsed: ReturnType<typeof parseEventNote> = null;
@@ -745,11 +784,16 @@ export class EventNoteService {
    * their Event Notes no longer match. Take over the note the removed calendar
    * left for the same iCal event instead of creating a duplicate beside it.
    */
-  private async adoptOrphanNote(event: CalendarEvent, choose?: ChooseNote, only?: string): Promise<CalendarEvent> {
-    if (event.sourceId === 'local' || await this.findEventPath(event.id)) return event;
+  private async adoptOrphanNote(event: CalendarEvent, choose?: ChooseNote, only?: string): Promise<{ event: CalendarEvent; path: string | null }> {
     const configured = new Set(this.getSettings().sources.map(source => source.id));
+    const candidates: string[] = [];
+    const path = await this.findEventPath(event.id, (path, note) => {
+      if (event.sourceId !== 'local' && note.source && !configured.has(note.source) &&
+          note.uid === event.uid && note.recurrenceId === event.recurrenceId) candidates.push(path);
+    });
+    if (path || !candidates.length) return { event, path };
     const orphans: { path: string; content: string; id: string }[] = [];
-    for (const path of await this.store.io.listMarkdown()) {
+    for (const path of candidates) {
       const content = await this.store.io.read(path);
       if (content === null || !content.includes('ical_uid:') || (only && pathKey(path) !== pathKey(only))) continue;
       let note: ReturnType<typeof parseEventNote>;
@@ -759,12 +803,12 @@ export class EventNoteService {
         orphans.push({ path, content, id: note.id });
       }
     }
-    if (!orphans.length) return event;
+    if (!orphans.length) return { event, path: null };
     const chosen = orphans.length === 1 ? orphans[0] : await this.preferredOrphan(event, orphans, choose);
     if (!chosen) {
       throw new Error(`Several Event Notes from a removed calendar match this event: ${orphans.map(orphan => orphan.path).join(', ')}. Delete or merge the extra notes, then open the event again.`);
     }
-    return this.adoptNote(chosen, event);
+    return { event: await this.adoptNote(chosen, event), path: chosen.path };
   }
 
   /** Hand a note, with its link, path claim and own times, from the event it named to `event`. */
@@ -808,12 +852,8 @@ export class EventNoteService {
 
   async openEvent(clicked: CalendarEvent, choose?: ChooseNote, target?: () => WorkspaceLeaf): Promise<string> {
     return this.serialized(async () => {
-      const event = await this.adoptOrphanNote(clicked, choose);
-      const path = await this.availableEventPath(event);
-      if (event.sourceId === 'local' && await this.store.io.read(path) === null) {
-        await this.store.commit([{ path, before: null, after: newEventNote(event, path), type: 'event', ownerId: event.id }], () => undefined);
-      }
-      const plan = await this.planEventWrites(event, { addMissing: true });
+      const { event, path } = await this.adoptOrphanNote(clicked, choose);
+      const plan = await this.planWithLookup(event, { addMissing: true }, path);
       await this.store.commit(plan.writes, state => { state.noteLinks[event.id] = plan.link; });
       await this.openPath(plan.notePath, target);
       return plan.notePath;
@@ -828,10 +868,9 @@ export class EventNoteService {
   async linkNote(clicked: CalendarEvent, target: string, choose?: ChooseNote): Promise<string> {
     return this.serialized(async () => {
       if (!/\.md$/i.test(target)) throw new Error('Choose a Markdown note.');
-      const event = await this.adoptOrphanNote(clicked, choose);
+      const { event, path: current } = await this.adoptOrphanNote(clicked, choose);
       const previous: NoteLink | undefined = this.store.state.noteLinks[event.id];
       if (previous?.pendingRename) throw new Error('Event Note rename is still settling; retry after its links update.');
-      const current = await this.findEventPath(event.id);
       if (current && pathKey(current) === pathKey(target)) return current;
       const key = pathKey(target);
       const claim = this.store.state.pathTypes[key];
@@ -946,10 +985,10 @@ export class EventNoteService {
 
   async reschedule(event: CalendarEvent, interval: Interval): Promise<CalendarEvent> {
     return this.serialized(async () => {
-      const adopted = await this.adoptOrphanNote(event);
+      const { event: adopted, path } = await this.adoptOrphanNote(event);
       const updated = { ...adopted, ...interval, allDay: interval.allDay ?? adopted.allDay };
       validateInterval(updated.start, updated.end, updated.allDay);
-      const plan = await this.planEventWrites(updated, { addMissing: true });
+      const plan = await this.planWithLookup(updated, { addMissing: true }, path);
       await this.store.commit(plan.writes, state => {
         state.noteLinks[event.id] = plan.link;
         if (event.sourceId !== 'local') state.overrides[event.id] = { start: updated.start, end: updated.end, allDay: updated.allDay };
