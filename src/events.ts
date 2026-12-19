@@ -4,6 +4,7 @@ import { dailyNotePath, eventNotePath, followPatternPath, weeklyNotePath } from 
 import { resolveDailySettings, resolveWeeklySettings, resolveWeekRules } from './settings';
 import { pathKey, type NoteLink } from './state';
 import { CalendarStore, type PlannedWrite } from './store';
+import { PerfLog } from './perf';
 import type { CalendarEvent, Interval, PluginSettings } from './types';
 import { type ParsedEventNote, adoptEventFrontmatter, assertValidFrontmatter, detachEventFrontmatter, eventBullet, eventBulletText, hasEventBullet, managedEventKeys, newEventNote, parseEventNote, removeDuplicateEventNoteTitle, removeEventBullets, restoreEventFrontmatter, upsertEventBullet, validateEventInterval, validateInterval, writeEventFrontmatter } from './notes';
 import { matchNotesToEvents, mergeNoteText, noteEvent, summaryMessage, type EventNoteProblem, type NoteFacts, type NoteReference } from './note-problems';
@@ -63,7 +64,8 @@ export class EventNoteService {
   private lastValid = new Map<string, CalendarEvent>();
 
   constructor(private readonly app: App, public readonly store: CalendarStore,
-    private readonly getSettings: () => PluginSettings = () => store.state.settings) {}
+    private readonly getSettings: () => PluginSettings = () => store.state.settings,
+    public readonly perf = new PerfLog()) {}
 
   get diagnostics(): string[] { return this.problems.map(problem => problem.message); }
 
@@ -89,9 +91,11 @@ export class EventNoteService {
         const revision = io.markdownRevision?.(path);
         const cached = this.identities.get(path);
         if (cached && cached.revision === revision) {
+          this.perf.count('identityCached');
           notes[index] = cached.note;
           continue;
         }
+        this.perf.count('identityRead');
         const content = await io.read(path);
         let note: ParsedEventNote | null = null;
         try { if (content?.includes('event_id:')) note = parseEventNote(content, path); }
@@ -198,6 +202,13 @@ export class EventNoteService {
   }
 
   async scanEvents(): Promise<CalendarEvent[]> {
+    const trace = this.perf.start('scan');
+    try { return await this.scan(); }
+    catch (error) { trace.end(true); throw error; }
+    finally { trace.end(); }
+  }
+
+  private async scan(): Promise<CalendarEvent[]> {
     const events = new Map<string, CalendarEvent>();
     const paths = new Map<string, string>();
     const ambiguous = new Set<string>();
@@ -218,7 +229,7 @@ export class EventNoteService {
     for (const path of markdownPaths) {
       const revision = this.store.io.markdownRevision?.(path);
       const cached = this.identities.get(path);
-      if (cached && cached.revision === revision && !cached.note && !this.lastValid.has(path)) continue;
+      if (cached && cached.revision === revision && !cached.note && !this.lastValid.has(path)) { this.perf.count('scanSkipped'); continue; }
       const content = await this.store.io.read(path);
       if (content === null) continue;
       if (!content.includes('event_id:')) {
@@ -851,12 +862,21 @@ export class EventNoteService {
   }
 
   async openEvent(clicked: CalendarEvent, choose?: ChooseNote, target?: () => WorkspaceLeaf): Promise<string> {
+    const trace = this.perf.start('open');
     return this.serialized(async () => {
-      const { event, path } = await this.adoptOrphanNote(clicked, choose);
-      const plan = await this.planWithLookup(event, { addMissing: true }, path);
-      await this.store.commit(plan.writes, state => { state.noteLinks[event.id] = plan.link; });
-      await this.openPath(plan.notePath, target);
-      return plan.notePath;
+      try {
+        trace.mark('queued');
+        const { event, path } = await this.adoptOrphanNote(clicked, choose);
+        trace.mark('lookup');
+        const plan = await this.planWithLookup(event, { addMissing: true }, path);
+        trace.mark('plan');
+        await this.store.commit(plan.writes, state => { state.noteLinks[event.id] = plan.link; });
+        trace.mark('commit');
+        await this.openPath(plan.notePath, target);
+        trace.mark('show');
+        return plan.notePath;
+      } catch (error) { trace.end(true); throw error; }
+      finally { trace.end(); }
     });
   }
 

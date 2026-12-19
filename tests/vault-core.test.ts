@@ -3,6 +3,7 @@ import test from 'node:test';
 import { EventNoteService } from '../src/events';
 import { CalendarStore, type RecoveryJournal, type StoreIO } from '../src/store';
 import { freshState } from '../src/state';
+import { PerfLog } from '../src/perf';
 import { DEFAULT_SETTINGS } from '../src/settings';
 import type { App } from 'obsidian';
 import { addEventBullet, detachEventFrontmatter, managedEventKeys, newEventNote, noteBody, parseEventNote, removeDuplicateEventNoteTitle, validateInterval, validateSourceInterval, writeEventFrontmatter } from '../src/notes';
@@ -53,10 +54,10 @@ class RevisionTrackingVault extends ReadTrackingVault {
   }
 }
 
-function setup(io = new FakeVault()) {
+function setup(io = new FakeVault(), perf?: PerfLog) {
   // These tests assert paths under a flat folder; the default {daily}/{title} is covered in providers-paths.
   const settings = { ...DEFAULT_SETTINGS, eventPattern: '[Calendar Notes]/{title}' };
-  const store = new CalendarStore(io, freshState(settings));
+  const store = new CalendarStore(perf ? perf.wrap(io) : io, freshState(settings));
   const opened: string[] = [];
   const trashed: string[] = [];
   const revealed: unknown[] = [];
@@ -82,7 +83,7 @@ function setup(io = new FakeVault()) {
       },
     },
   } as unknown as App;
-  service = new EventNoteService(app, store);
+  service = new EventNoteService(app, store, undefined, perf);
   return { io, store, service, opened, trashed, revealed };
 }
 
@@ -1550,4 +1551,44 @@ test('a scan during an unfinished Daily Note folder migration does not start a s
   assert.equal(store.state.noteLinks[event.id].dailyPath, moved);
   assert.equal(io.files.get(moved)!.split('[[Calendar Notes/Roadmap').length - 1, 1);
   assert.match(io.files.get(moved)!, /^My own writing/);
+});
+
+test('opening an event records its phases, I/O and cache use without note names', async () => {
+  const vault = new RevisionTrackingVault();
+  const perf = new PerfLog();
+  const { service, store } = setup(vault, perf);
+  const event = imported();
+  store.state.sourceCaches.work = { ...emptySourceCache(), accepted: { [event.id]: { event, revision: 0 } } };
+  for (const path of ['Research/One.md', 'Research/Two.md']) vault.files.set(path, '# Ordinary note\n');
+
+  const path = await service.openEvent(event);
+  // The first open wrote the Event Note and Daily Note; the second reads those two once.
+  await service.openEvent(event);
+  await service.openEvent(event);
+
+  const [cold, , warm] = perf.entries;
+  assert.deepEqual(Object.keys(cold.phases), ['queued', 'lookup', 'plan', 'commit', 'show']);
+  assert.equal(cold.kind, 'open');
+  assert.equal(cold.counts.identityRead, 2);
+  assert.equal(cold.markdownFiles, 2);
+  assert.ok(cold.io.read.count >= 2 && cold.io.write.count >= 1 && cold.io.saveData.count === 1);
+  assert.equal(warm.counts.identityRead, undefined);
+  assert.equal(warm.counts.identityCached, vault.files.size);
+  const report = perf.report({ plugin: '0.0.0' });
+  for (const name of [path, 'Research', event.title]) assert.ok(!report.includes(name), name);
+});
+
+test('a failed open and a background scan are both recorded', async () => {
+  const vault = new RevisionTrackingVault();
+  const perf = new PerfLog(2);
+  const { service, store } = setup(vault, perf);
+  const event = imported();
+  store.state.sourceCaches.work = { ...emptySourceCache(), accepted: { [event.id]: { event, revision: 0 } } };
+  const path = await service.openEvent(event);
+  vault.files.set('Copy.md', vault.files.get(path)!);
+
+  await assert.rejects(service.openEvent(event), /Duplicate event_id/);
+  await service.scanEvents();
+
+  assert.deepEqual(perf.entries.map(entry => [entry.kind, entry.failed ?? false]), [['open', true], ['scan', false]]);
 });

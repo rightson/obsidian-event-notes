@@ -1,4 +1,4 @@
-import { MarkdownView, Modal, Notice, Plugin, TFile, TFolder, normalizePath, requestUrl, type WorkspaceLeaf } from 'obsidian';
+import { MarkdownView, Modal, Notice, Plugin, TFile, TFolder, apiVersion, normalizePath, requestUrl, type WorkspaceLeaf } from 'obsidian';
 import moment from 'moment-timezone';
 import { CalendarNoteView, CALENDAR_VIEW_TYPE } from './calendar-view';
 import { AgendaView, AGENDA_VIEW_TYPE, AGENDA_HOVER_SOURCE } from './agenda-view';
@@ -18,6 +18,7 @@ import { eventNotePathIn, usesDailyFolder } from './paths';
 import { normalizeState } from './state';
 import { CalendarStore, RecoveryConflict } from './store';
 import { createObsidianStoreIO, ensureParentFolder } from './vault-adapter';
+import { PerfLog } from './perf';
 import { migrateLegacyData } from './migrate';
 import { EventNoteService, type ChooseNote } from './events';
 import { SubscriptionService, type RefreshOptions } from './subscriptions';
@@ -98,14 +99,15 @@ export default class CalendarNotePlugin extends Plugin {
   async onload(): Promise<void> {
     const migrated = await this.migrateLegacyData();
     const state = normalizeState(await this.loadData(), DEFAULT_SETTINGS);
-    this.store = new CalendarStore(createObsidianStoreIO(this.app, this), state);
+    const perf = new PerfLog();
+    this.store = new CalendarStore(perf.wrap(createObsidianStoreIO(this.app, this)), state);
     this.settingsUpdates = new SettingsUpdateQueue<RefreshOptions>(() => this.store.state.settings, (settings, refresh) => this.persistSettings(settings, refresh));
     try { await this.store.recover(); }
     catch {
       this.store.recoveryConflict ??= new RecoveryConflict(['transaction journal']);
       new Notice('Event Notes: recovery needs attention. Open the calendar and choose Retry recovery.');
     }
-    this.notes = new EventNoteService(this.app, this.store, () => this.store.state.settings);
+    this.notes = new EventNoteService(this.app, this.store, () => this.store.state.settings, perf);
     this.eventProperties = new EventPropertiesController(
       this.app,
       () => this.store.state.settings.eventPropertiesDefault,
@@ -168,6 +170,13 @@ export default class CalendarNotePlugin extends Plugin {
       return true;
     } });
     this.addCommand({ id: 'refresh', name: 'Refresh calendars', callback: () => void this.refresh(true) });
+    this.addCommand({ id: 'copy-performance-report', name: 'Copy performance report', callback: () => {
+      if (!perf.entries.length) { new Notice('Nothing has been timed yet. Open an event from the calendar, then copy the report.'); return; }
+      const report = perf.report({ plugin: this.manifest.version, obsidian: apiVersion, platform: navigator.userAgent });
+      void navigator.clipboard.writeText(report).then(
+        () => { new Notice(`Copied the timings of ${perf.entries.length} operations. They hold numbers only, no note names or text.`); },
+        () => { new Notice('Could not copy to the clipboard.'); });
+    } });
     this.addCommand({ id: 'change-history', name: 'Show change history', callback: () => this.showHistory() });
     this.addCommand({ id: 'add-subscription', name: 'Add calendar subscription', callback: () => this.showAddSubscription() });
     this.addCommand({ id: 'retry-recovery', name: 'Retry pending recovery', callback: () => void this.retryRecovery() });
