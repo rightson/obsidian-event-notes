@@ -26,8 +26,24 @@ export function createObsidianStoreIO(app: App, plugin: Plugin): StoreIO {
   };
   const ensureParent = (path: string): Promise<void> => ensureParentFolder(app, path);
   const adapter = app.vault.adapter;
+  // A replacement TFile gets a new token even at the same path. Invalidate on
+  // modify even when Windows reports the same timestamp and file size.
+  const revisions = new WeakMap<TFile, { mtime: number; size: number }>();
+  plugin.registerEvent(app.vault.on('modify', file => {
+    if (file instanceof TFile) revisions.delete(file);
+  }));
   return {
     read,
+    markdownRevision(path) {
+      const file = fileAt(path);
+      if (!file) return undefined;
+      const revision = revisions.get(file);
+      const { mtime, size } = file.stat;
+      if (revision && revision.mtime === mtime && revision.size === size) return revision;
+      const current = { mtime, size };
+      revisions.set(file, current);
+      return current;
+    },
     async write(path, before, after) {
       const actual = await read(path);
       if (actual !== before) throw new Error(`Note changed before write: ${path}`);

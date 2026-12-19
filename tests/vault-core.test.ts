@@ -38,6 +38,21 @@ class FakeVault implements StoreIO {
   async clearJournal() { if (this.failAt === 'clear') throw new Error('clear failed'); this.journal = null; }
 }
 
+class ReadTrackingVault extends FakeVault {
+  reads: string[] = [];
+
+  override async read(path: string) {
+    this.reads.push(path);
+    return super.read(path);
+  }
+}
+
+class RevisionTrackingVault extends ReadTrackingVault {
+  markdownRevision(path: string): unknown {
+    return this.files.get(path);
+  }
+}
+
 function setup(io = new FakeVault()) {
   // These tests assert paths under a flat folder; the default {daily}/{title} is covered in providers-paths.
   const settings = { ...DEFAULT_SETTINGS, eventPattern: '[Calendar Notes]/{title}' };
@@ -709,6 +724,51 @@ test('duplicate event_id blocks opening either note until ambiguity is resolved'
   assert.equal((await service.scanEvents()).length, 0);
   await assert.rejects(service.openEvent(event), /Duplicate event_id/);
   assert.equal(io.files.get('Other.md'), io.files.get(first));
+});
+
+test('opening a new subscribed event skips unchanged unrelated notes after a scan', async () => {
+  const vault = new RevisionTrackingVault();
+  const { service, store, opened } = setup(vault);
+  const event = imported();
+  store.state.sourceCaches.work = { ...emptySourceCache(), accepted: { [event.id]: { event, revision: 0 } } };
+  const unrelated = ['Research/One.md', 'Research/Two.md'];
+  for (const path of unrelated) vault.files.set(path, '# Ordinary note\n');
+  await service.scanEvents();
+  vault.reads.length = 0;
+
+  const path = await service.openEvent(event);
+
+  assert.deepEqual(vault.reads.filter(read => unrelated.includes(read)), []);
+  assert.deepEqual(opened, [path]);
+});
+
+test('opening a subscribed event detects a duplicate in a previously unrelated note', async () => {
+  const vault = new RevisionTrackingVault();
+  const { service, store, opened } = setup(vault);
+  const event = imported();
+  store.state.sourceCaches.work = { ...emptySourceCache(), accepted: { [event.id]: { event, revision: 0 } } };
+  const path = await service.openEvent(event);
+  const unrelated = 'Research/Ordinary.md';
+  vault.files.set(unrelated, '# Ordinary note\n');
+  await service.scanEvents();
+  vault.files.set(unrelated, vault.files.get(path)!);
+
+  await assert.rejects(service.openEvent(event), /Duplicate event_id/);
+  assert.deepEqual(opened, [path]);
+});
+
+test('a cold event open without revisions reads each unrelated note at most once', async () => {
+  const vault = new ReadTrackingVault();
+  const { service, store, opened } = setup(vault);
+  const event = imported();
+  store.state.sourceCaches.work = { ...emptySourceCache(), accepted: { [event.id]: { event, revision: 0 } } };
+  const unrelated = ['Research/One.md', 'Research/Two.md'];
+  for (const path of unrelated) vault.files.set(path, '# Ordinary note\n');
+
+  const path = await service.openEvent(event);
+
+  for (const note of unrelated) assert.ok(vault.reads.filter(read => read === note).length <= 1, note);
+  assert.deepEqual(opened, [path]);
 });
 
 test('deleting the Daily Note and Event Note lets a later click recreate both', async () => {
