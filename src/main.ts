@@ -709,7 +709,7 @@ export default class CalendarNotePlugin extends Plugin {
         },
         removeFolder: async path => {
           const folder = this.app.vault.getAbstractFileByPath(path);
-          if (folder instanceof TFolder && folder.children.length === 0) await this.app.vault.delete(folder);
+          if (folder instanceof TFolder && folder.children.length === 0) await this.app.fileManager.trashFile(folder);
         },
       },
       dismiss: suggested ? () => this.updateSettingsFromView(next => { next.dailyFolderHintDismissed = true; }) : undefined,
