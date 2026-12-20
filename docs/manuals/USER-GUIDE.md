@@ -215,4 +215,6 @@ Dated tasks of every Project also appear in the main calendar's all-day row in t
 
 No account or telemetry is required. The plugin makes read-only HTTPS requests only to fetch calendar feeds whose URLs you configure. Feed URLs, raw ICS responses, settings, history, link tracking, and recovery data are stored in Obsidian's private plugin data; Event, Daily, and Weekly Notes are written to your Vault. The plugin does not access files outside the Vault and its plugin data folder.
 
+The plugin lists the files in your Vault and reads its Markdown notes to find Event Notes and Projects, suggest notes to link, and plan Daily Note moves. File names and note contents are not sent anywhere. The plugin writes text to the clipboard only when you press a copy button, and never reads the clipboard.
+
 Event Note Properties behavior depends on Obsidian's native editor DOM and is feature-detected; if the property panel is unavailable or hidden, the plugin leaves it alone. Daily and Weekly Note provider settings are detected through internal Obsidian/plugin state because there is no public provider API, so provider updates may require compatibility changes.
