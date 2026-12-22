@@ -517,6 +517,14 @@ body:not(.is-phone) .modal.cn-event-modal { width: min(1100px, 80vw); min-width:
 .cn-refresh-notice.is-failed .cn-refresh-title { color: var(--color-red); }
 @media (prefers-reduced-motion: reduce) { .cn-refresh-bar-fill { transition: none; } }
 
+/* Progress of opening an Event Note */
+.cn-open-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--font-ui-small); }
+.cn-open-steps li { display: flex; align-items: baseline; gap: 6px; }
+.cn-open-steps li.is-done { opacity: .7; }
+.cn-open-mark { flex: 0 0 1em; text-align: center; }
+.cn-open-step { flex: 1; min-width: 0; }
+.cn-open-seconds { flex: none; opacity: .8; font-variant-numeric: tabular-nums; }
+
 /* Daily Note folder wizard */
 .cn-daily-folder-paths { width: 100%; border-collapse: collapse; margin-bottom: var(--size-4-3); }
 .cn-daily-folder-paths th, .cn-daily-folder-paths td { padding: var(--size-4-1) var(--size-4-2); text-align: start; vertical-align: top; border-bottom: 1px solid var(--background-modifier-border); }

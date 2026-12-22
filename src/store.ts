@@ -23,6 +23,8 @@ export interface StoreIO {
   write(path: string, before: string | null, after: string | null): Promise<void>;
   /** Stable until this file changes. Undefined disables cross-operation caching. */
   markdownRevision?(path: string): unknown;
+  /** True only when an up-to-date index shows the note has no event_id, so it need not be read. */
+  lacksEventId?(path: string): boolean;
   listMarkdown(): Promise<string[]>;
   loadData(): Promise<StoredState | null>;
   saveData(state: StoredState): Promise<void>;
@@ -102,8 +104,9 @@ export class CalendarStore {
       for (const write of writes) {
         if (await this.io.read(write.path) !== write.before) throw new Error(`Note changed while preparing write: ${write.path}`);
       }
-      const journal: RecoveryJournal = { version: 1, beforeState, afterState, writes: clone(writes) };
-      await this.io.saveJournal(journal);
+      // Without note writes the state file is the only one that changes, so there is
+      // nothing to keep in step and the journal's extra file operations are saved.
+      if (writes.length) await this.io.saveJournal({ version: 1, beforeState, afterState, writes: clone(writes) });
       try {
         for (const write of writes) {
           if (write.before === write.after) continue;
@@ -141,7 +144,7 @@ export class CalendarStore {
         throw error;
       }
       this.state = afterState;
-      try { await this.io.clearJournal(); } catch { /* recovery will finish cleanup */ }
+      if (writes.length) try { await this.io.clearJournal(); } catch { /* recovery will finish cleanup */ }
       try { this.onChange?.(); } catch { /* notifications are advisory */ }
     });
   }

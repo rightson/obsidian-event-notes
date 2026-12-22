@@ -1,4 +1,5 @@
 import { normalizePath, TFile, type App, type Plugin } from 'obsidian';
+import { indexLacksEventId } from './note-index';
 import type { RecoveryJournal, StoreIO } from './store';
 import type { StoredState } from './state';
 
@@ -32,8 +33,19 @@ export function createObsidianStoreIO(app: App, plugin: Plugin): StoreIO {
   plugin.registerEvent(app.vault.on('modify', file => {
     if (file instanceof TFile) revisions.delete(file);
   }));
+  // Changed files whose new index has not arrived; the size and time alone may not tell on Windows.
+  const unindexed = new WeakSet<TFile>();
+  plugin.registerEvent(app.vault.on('modify', file => { if (file instanceof TFile) unindexed.add(file); }));
+  plugin.registerEvent(app.metadataCache.on('changed', file => { unindexed.delete(file); }));
   return {
     read,
+    lacksEventId(path) {
+      const file = fileAt(path);
+      if (!file || unindexed.has(file)) return false;
+      // Obsidian keeps the version it indexed at runtime but leaves it out of its typings.
+      const indexed = (app.metadataCache as { fileCache?: Record<string, { mtime: number; size: number } | undefined> }).fileCache?.[path];
+      return indexLacksEventId(file.stat, indexed, app.metadataCache.getFileCache(file));
+    },
     markdownRevision(path) {
       const file = fileAt(path);
       if (!file) return undefined;
@@ -45,9 +57,11 @@ export function createObsidianStoreIO(app: App, plugin: Plugin): StoreIO {
       return current;
     },
     async write(path, before, after) {
-      const actual = await read(path);
-      if (actual !== before) throw new Error(`Note changed before write: ${path}`);
-      if (before === after) return;
+      // `process` compares the content itself; reading first would open the file once more.
+      if (before === null || after === null || before === after) {
+        if (await read(path) !== before) throw new Error(`Note changed before write: ${path}`);
+        if (before === after) return;
+      }
       if (after === null) {
         const file = fileAt(path);
         if (file) await app.fileManager.trashFile(file);
