@@ -2,6 +2,7 @@ import { Menu, Notice, type WorkspaceLeaf } from 'obsidian';
 import type CalendarNotePlugin from './main';
 import type { CalendarEvent, Interval } from './types';
 import { EventModal, LinkNoteModal, NoteChoiceModal } from './modals';
+import { OpenNotice } from './open-notice';
 import { noteSplitLeaf, oppositeTabLeaf, sideTabLeaf } from './calendar-open';
 
 /**
@@ -41,7 +42,18 @@ export class EventActions {
   }
 
   openEventNote(event: CalendarEvent, target: () => WorkspaceLeaf): void {
-    void this.plugin.runAction(() => this.plugin.notes.openEvent(event, paths => new NoteChoiceModal(this.app, paths).choose(), target));
+    // Another click while the note is still on its way shows the progress instead of queueing a second tab.
+    const running = this.plugin.openingNotes.get(event.id);
+    if (running && !running.opened) { running.show(); return; }
+    void this.plugin.runAction(async () => {
+      const progress = new OpenNotice();
+      this.plugin.openingNotes.set(event.id, progress);
+      try {
+        await this.plugin.notes.openEvent(event, paths => new NoteChoiceModal(this.app, paths).choose(), target, progress.step);
+        progress.finish();
+      } catch (error) { progress.fail(error); }
+      finally { if (this.plugin.openingNotes.get(event.id) === progress) this.plugin.openingNotes.delete(event.id); }
+    });
   }
 
   showDetails(event: CalendarEvent): void {
