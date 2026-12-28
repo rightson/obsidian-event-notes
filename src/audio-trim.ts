@@ -36,6 +36,7 @@ export function audioDuration(audio: Blob): Promise<number> {
  * Keep the audio between `start` and `end`, in seconds from the beginning. The
  * encoded audio is copied, not encoded again, so nothing is lost and an hour
  * takes moments; the cuts fall on the nearest packet, a fraction of a second.
+ * A packet belongs to one side of a cut only, so parts that meet lose and repeat nothing.
  */
 export function trimAudio(audio: Blob, extension: string, start: number, end: number): Promise<ArrayBuffer> {
   const format = OUTPUTS[extension.toLowerCase()];
@@ -57,7 +58,7 @@ export function trimAudio(audio: Blob, extension: string, start: number, end: nu
     for await (const packet of new EncodedPacketSink(track).packets()) {
       const middle = packet.timestamp - origin + packet.duration / 2;
       if (middle < start) continue;
-      if (middle > end) break;
+      if (middle >= end) break;
       offset ??= packet.timestamp;
       await source.add(packet.clone({ timestamp: packet.timestamp - offset }), { decoderConfig });
     }
@@ -66,6 +67,24 @@ export function trimAudio(audio: Blob, extension: string, start: number, end: nu
     if (!target.buffer) throw new Error('The trimmed audio could not be written.');
     return target.buffer;
   });
+}
+
+export interface AudioPart { start: number; end: number }
+
+/** Less than this is the edge of a cut, not a recording. */
+const SHORTEST_REST = 1;
+
+/** What a trim to `start`–`end` leaves out: the audio before it, then the audio after it. */
+export function leftOut(start: number, end: number, duration: number): AudioPart[] {
+  return [{ start: 0, end: start }, { start: end, end: duration }].filter(part => part.end - part.start >= SHORTEST_REST);
+}
+
+/** A free name beside `basename`. The rest of a “(rest)” file is numbered on, so the names do not pile up. */
+export function besideName(basename: string, label: 'trimmed' | 'rest', taken: (name: string) => boolean): string {
+  const base = label === 'rest' ? basename.replace(/ \(rest(?: \d+)?\)$/, '') : basename;
+  let name = `${base} (${label})`;
+  for (let number = 2; taken(name); number++) name = `${base} (${label} ${number})`;
+  return name;
 }
 
 /** `75` as `1:15.0`, and `3675` as `1:01:15.0`. */

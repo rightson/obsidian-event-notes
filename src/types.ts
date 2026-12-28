@@ -57,6 +57,9 @@ export interface WeekRules {
   weekStart: WeekStart;
 }
 
+/** `ask` stops when nobody answers, `confirm` waits for the answer, `auto` never asks, and `never` leaves it to the user. */
+export type RecordingStopMode = 'ask' | 'confirm' | 'auto' | 'never';
+
 export interface PluginSettings extends WeekRules {
   sources: CalendarSource[];
   eventPattern: string;
@@ -77,6 +80,9 @@ export interface PluginSettings extends WeekRules {
   weeklyFormat: string;
   weeklyTemplate: string;
   timeZone: string;
+  recordingStop: RecordingStopMode;
+  /** How long after the event's end a recording stops by itself, in the modes that do. */
+  recordingStopMinutes: number;
   snapMinutes: number;
   defaultDurationMinutes: number;
   syncIntervalMinutes: number;

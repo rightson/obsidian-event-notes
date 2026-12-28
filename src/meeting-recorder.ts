@@ -1,9 +1,7 @@
-import type { CalendarEvent } from './types';
+import type { CalendarEvent, RecordingStopMode } from './types';
 
 /** How long before the end the question whether to stop appears. */
 export const ASK_BEFORE_MS = 2 * 60_000;
-/** An unanswered recording is stopped this long after the end. */
-export const GRACE_MS = 10 * 60_000;
 /** What one “keep recording” answer adds. */
 export const EXTEND_MS = 15 * 60_000;
 /** How long to wait before trying again to open a microphone that failed at the start. */
@@ -27,13 +25,18 @@ export interface Question {
   title: string;
   /** When the event, with any extension, ends. */
   end: number;
-  /** The end that “keep recording” would set. */
-  extended: number;
+  /** The end that “keep recording” would set; without one, recording goes on until someone stops it. */
+  extended?: number;
+  /** When recording stops without an answer, if it does. */
+  stopsAt?: number;
 }
+/** How a recording ends, read on every tick so that a change applies to one already running. */
+export interface StopRule { mode: RecordingStopMode; afterMinutes: number }
 export type Answer = 'stop' | 'at-end' | 'extend';
 
 export interface RecorderHost {
   now(): number;
+  stopRule(): StopRule;
   load(): SavedRecording[];
   save(recordings: SavedRecording[]): void;
   /** The event as the calendar has it now; null when it was cancelled or deleted, undefined when unknown. */
@@ -85,8 +88,8 @@ export function readSavedRecordings(raw: unknown): SavedRecording[] {
 
 /**
  * Records events the user asked to record. A recording waits for its event's
- * start, asks near the end whether to stop, and stops by itself when nobody
- * answers. Times are compared with the clock on every `tick`, so a computer
+ * start; whether it then asks near the end, stops by itself, or goes on until
+ * the user stops it is the host's `stopRule`. Times are compared with the clock on every `tick`, so a computer
  * that slept through a deadline acts on it when it wakes.
  */
 export class MeetingRecorder {
@@ -154,15 +157,22 @@ export class MeetingRecorder {
     const session = this.sessions.get(eventId);
     if (session?.state !== 'recording') return;
     const end = this.endOf(session);
-    const extended = Math.max(end, this.host.now()) + EXTEND_MS;
+    const { mode } = this.host.stopRule();
+    const stopsAt = session.stopAt === end ? end : this.stopsAt(end);
+    // Without a question to follow, the end that is moved is the time it would stop.
+    const extended = mode === 'never' ? undefined : Math.max(mode === 'auto' ? stopsAt ?? end : end, this.host.now()) + EXTEND_MS;
     session.hideQuestion?.();
-    session.hideQuestion = this.host.ask({ title: session.event.title, end, extended }, answer => {
+    session.hideQuestion = this.host.ask({ title: session.event.title, end, extended, stopsAt }, answer => {
       if (session.state !== 'recording') return;
       session.hideQuestion?.();
       session.hideQuestion = undefined;
       if (answer === 'stop') { void this.finish(session); return; }
       if (answer === 'at-end') session.stopAt = session.askedFor = end;
-      else { session.until = extended; session.stopAt = undefined; }
+      else {
+        if (extended !== undefined) session.until = extended;
+        // Nothing asks again at the new end, so it is when the recording stops.
+        session.stopAt = mode === 'auto' ? extended : undefined;
+      }
       this.tick();
     });
   }
@@ -211,12 +221,20 @@ export class MeetingRecorder {
     // An event moved to another time no longer says when this meeting ends, and an end already past would stop it unasked.
     if (current && !current.allDay && Date.parse(current.start) <= now && Date.parse(current.end) > now) session.event = snapshot(current);
     const end = this.endOf(session);
+    const { mode } = this.host.stopRule();
+    const asks = mode === 'ask' || mode === 'confirm';
     if (now >= end && session.stopAt === end) void this.finish(session);
-    else if (now >= end + GRACE_MS) void this.finish(session, `Nobody answered, so the recording was stopped ${GRACE_MS / 60_000} minutes after the end.`);
-    else if (now >= end - ASK_BEFORE_MS && session.askedFor !== end) {
+    else if (now >= (this.stopsAt(end) ?? Infinity)) void this.finish(session, mode === 'ask' ? 'Nobody answered, so the recording was stopped.' : '');
+    else if (asks && now >= end - ASK_BEFORE_MS && session.askedFor !== end) {
       session.askedFor = end;
       this.ask(session.event.id);
     }
+  }
+
+  /** When a recording whose event ends at `end` stops with nobody there. */
+  private stopsAt(end: number): number | undefined {
+    const { mode, afterMinutes } = this.host.stopRule();
+    return mode === 'ask' || mode === 'auto' ? end + afterMinutes * 60_000 : undefined;
   }
 
   private endOf(session: Session): number { return Math.max(Date.parse(session.event.end), session.until ?? 0); }
