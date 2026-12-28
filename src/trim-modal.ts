@@ -8,6 +8,9 @@ export class TrimAudioModal extends Modal {
   private audio?: Blob;
   private stopAt?: number;
   private saving = false;
+  private closed = false;
+  /** The file as it was when its audio was read. */
+  private opened = { size: 0, mtime: 0 };
 
   constructor(app: App, private readonly file: TFile) { super(app); }
 
@@ -17,9 +20,12 @@ export class TrimAudioModal extends Modal {
     const loading = this.contentEl.createEl('p', { text: 'Reading the audio…' });
     void (async () => {
       try {
+        const { size, mtime } = this.file.stat;
+        this.opened = { size, mtime };
         const audio = new Blob([await this.app.vault.readBinary(this.file)]);
         const duration = await audioDuration(audio);
         if (!(duration > 0)) throw new Error('This file has no audio yet.');
+        if (this.closed) return;
         this.audio = audio;
         loading.remove();
         this.build(duration);
@@ -27,7 +33,7 @@ export class TrimAudioModal extends Modal {
     })();
   }
 
-  onClose(): void { this.contentEl.empty(); }
+  onClose(): void { this.closed = true; this.contentEl.empty(); }
 
   private build(duration: number): void {
     const { contentEl } = this;
@@ -61,8 +67,13 @@ export class TrimAudioModal extends Modal {
       slider.addEventListener('input', () => { set(key, Number(slider.value)); });
       text.addEventListener('change', () => {
         const value = parseSeconds(text.value);
-        if (value === undefined) new Notice('Enter a time such as 1:30 or 1:05:00.');
-        set(key, value ?? range[key]);
+        if (value === undefined) {
+          new Notice('Enter a time such as 1:30 or 1:05:00.');
+          // Leaving the field by clicking Trim must not trim to a time that was not entered.
+          trim.disabled = true;
+          return;
+        }
+        set(key, value);
       });
       here.addEventListener('click', () => { set(key, player.currentTime); });
       updates.push(() => { slider.value = String(range[key]); text.value = formatSeconds(range[key]); });
@@ -105,15 +116,19 @@ export class TrimAudioModal extends Modal {
   private async save(start: number, end: number): Promise<void> {
     if (!this.audio) return;
     const { app, file } = this;
-    const { path, stat: { size, mtime } } = file;
+    const { path } = file;
+    const { size, mtime } = this.opened;
     const trimmed = await trimAudio(this.audio, file.extension, start, end);
     if (app.vault.getAbstractFileByPath(path) !== file || file.stat.size !== size || file.stat.mtime !== mtime) {
-      throw new Error(`${path} changed while the window was open, so it was not trimmed. Try again.`);
+      throw new Error(`${path} changed while the window was open, so it was not trimmed. Close this window and open it again.`);
     }
+    if (this.closed) return;
     const folder = path.slice(0, path.length - file.name.length);
     let beside = `${folder}${file.basename} (trimmed).${file.extension}`;
     for (let number = 2; app.vault.getAbstractFileByPath(beside); number++) beside = `${folder}${file.basename} (trimmed ${number}).${file.extension}`;
     const copy = await app.vault.createBinary(beside, trimmed);
+    // Cancelled in the meantime: the original has not been touched yet.
+    if (this.closed) { await app.vault.delete(copy); return; }
     try {
       await app.fileManager.trashFile(file);
       // Not the file manager's rename: links already name the original path.

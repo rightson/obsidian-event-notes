@@ -128,6 +128,40 @@ test('a deleted event, a missed event, and a refused microphone record nothing',
   }
 });
 
+test('an end changed to the past is still asked about before the recording stops', async () => {
+  const h = harness('09:00');
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.calendar.set('local|a', meeting('local|a', '09:00', '09:30'));
+  await h.go('09:45');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  await h.go('09:58');
+  assert.equal(h.question?.end, at('10:00'));
+});
+
+test('an automatic start is tried again while the event lasts, and an event without length is refused', async () => {
+  const h = harness('08:00');
+  await assert.rejects(h.recorder.arm(meeting('local|b', '09:00', '09:00'), 'Note.md'), /no length/);
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.microphone = false;
+  await h.go('09:00');
+  assert.equal(h.recorder.stateOf('local|a'), 'armed');
+  assert.equal(h.saved.length, 1);
+  await h.go('09:01');
+  assert.equal(h.notices.filter(text => /not being recorded yet/.test(text)).length, 1);
+  h.microphone = true;
+  await h.go('09:02');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+});
+
+test('quitting waits for a recording that is already being saved', async () => {
+  const h = harness('09:58');
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.answer?.('stop');
+  await h.recorder.dispose();
+  assert.deepEqual(h.log, done);
+  assert.deepEqual(h.saved, []);
+});
+
 test('back-to-back events are recorded separately', async () => {
   const h = harness('09:30');
   await h.recorder.arm(meeting(), 'Note.md');

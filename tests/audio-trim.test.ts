@@ -27,6 +27,7 @@ test('trimming keeps the chosen part and nothing else', async () => {
 test('trimming refuses an empty part, an unknown format, and a file without audio', async () => {
   assert.equal(canTrim('WEBM'), true);
   assert.equal(canTrim('constructor'), false);
+  assert.equal(canTrim('flac'), false);
   assert.throws(() => trimAudio(wav(1), 'wav', 1, 1), /after its start/);
   assert.throws(() => trimAudio(wav(1), 'txt', 0, 1), /cannot be trimmed/);
   await assert.rejects(trimAudio(new Blob(['no audio']), 'webm', 0, 1));

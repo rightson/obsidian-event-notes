@@ -38,6 +38,7 @@ export const audioName = (title: string, stamp: string): string =>
 /** The record button of Event Notes and Daily Notes, the status bar timer, and the question near the end. */
 export class RecordingControls {
   readonly recorder: MeetingRecorder;
+  private disposed = false;
   private buttons = new Map<MarkdownView, { el: HTMLElement; shown: string }>();
 
   constructor(private readonly host: RecordingHost) {
@@ -72,6 +73,8 @@ export class RecordingControls {
 
   /** Add, move on, or hide the button of every open note. */
   sync(): void {
+    // Saving the last recording still reports changes after the buttons are gone.
+    if (this.disposed) return;
     const views = new Set<MarkdownView>();
     this.host.app.workspace.iterateAllLeaves(({ view }) => {
       if (!(view instanceof MarkdownView)) return;
@@ -100,16 +103,20 @@ export class RecordingControls {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const { el } of this.buttons.values()) el.remove();
     this.buttons.clear();
     void this.recorder.dispose();
   }
 
   private stateFor(target: RecordingTarget, path?: string): RecordingState | undefined {
-    if (target.kind === 'event') return this.recorder.stateOf(target.eventId);
-    const states = this.recorder.active.filter(({ event, notePath }) => notePath === path
-      || this.host.format(Date.parse(event.start), 'YYYY-MM-DD') === target.date).map(session => session.state);
+    const states = this.sessionsOf(target, path).map(session => session.state);
     return ORDER.find(state => states.includes(state));
+  }
+
+  private sessionsOf(target: RecordingTarget, path?: string) {
+    return this.recorder.active.filter(({ event, notePath }) => target.kind === 'event' ? event.id === target.eventId
+      : notePath === path || this.host.format(Date.parse(event.start), 'YYYY-MM-DD') === target.date);
   }
 
   private async click(view: MarkdownView, event: MouseEvent): Promise<void> {
@@ -117,7 +124,9 @@ export class RecordingControls {
     const target = file && this.host.target(file);
     if (!file || !target) return;
     try {
-      const events = await this.host.events(file, target);
+      const found = await this.host.events(file, target);
+      // A recording started here can still be stopped here after its event left this day.
+      const events = [...new Map([...found, ...this.sessionsOf(target, file.path).map(session => session.event)].map(item => [item.id, item])).values()];
       if (!events.length) throw new Error('No event of this day is left to record.');
       if (events.length === 1) await this.act(events[0], file.path);
       else this.menu(events, file.path, event);

@@ -6,6 +6,8 @@ export const ASK_BEFORE_MS = 2 * 60_000;
 export const GRACE_MS = 10 * 60_000;
 /** What one “keep recording” answer adds. */
 export const EXTEND_MS = 15 * 60_000;
+/** How long to wait before trying again to open a microphone that failed at the start. */
+export const RETRY_MS = 30_000;
 
 export type RecordedEvent = Pick<CalendarEvent, 'id' | 'sourceId' | 'title' | 'start' | 'end' | 'allDay'>;
 
@@ -63,6 +65,11 @@ interface Session {
   /** The end at which the user chose to stop. */
   stopAt?: number;
   hideQuestion?: () => void;
+  /** The start or save under way. */
+  work?: Promise<void>;
+  /** Why an automatic start failed, and when to try again. */
+  failure?: string;
+  retryAt?: number;
 }
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -114,15 +121,21 @@ export class MeetingRecorder {
   async arm(event: RecordedEvent, notePath: string): Promise<void> {
     if (this.sessions.has(event.id)) return;
     if (event.allDay) throw new Error('An all-day event has no start and end time to record between.');
+    if (Date.parse(event.end) <= Date.parse(event.start)) throw new Error(`“${event.title}” has no length, so there is nothing to record between its start and end.`);
     const now = this.host.now();
     if (now >= Date.parse(event.end)) throw new Error(`“${event.title}” has already ended.`);
     const session: Session = { event: snapshot(event), notePath, state: 'starting' };
     this.sessions.set(event.id, session);
     this.host.changed();
-    if (now >= Date.parse(event.start)) { await this.begin(session); return; }
+    if (now >= Date.parse(event.start)) {
+      try { await this.begin(session); }
+      catch (error) { this.drop(session); throw error; }
+      return;
+    }
     // Asking for the microphone now shows a missing permission before the meeting, not at its start.
     try { await this.host.checkMicrophone(); }
     catch (error) { this.drop(session); throw error; }
+    if (this.disposed) return;
     session.state = 'armed';
     this.changed();
     this.host.notify(`“${event.title}” will be recorded from ${this.host.formatTime(Date.parse(event.start))}. Keep Obsidian open.`);
@@ -176,17 +189,25 @@ export class MeetingRecorder {
     const now = this.host.now();
     if (now >= Date.parse(session.event.end)) {
       this.drop(session);
-      this.host.notify(`“${session.event.title}” was not recorded: Obsidian was closed or the computer was asleep until it ended.`);
-    } else if (now >= Date.parse(session.event.start)) {
-      this.begin(session).catch(error => this.host.notify(`“${session.event.title}” is not being recorded: ${message(error)}`));
+      this.host.notify(`“${session.event.title}” was not recorded: ${session.failure ?? 'Obsidian was closed or the computer was asleep until it ended.'}`);
+    } else if (now >= Date.parse(session.event.start) && now >= (session.retryAt ?? 0)) {
+      this.begin(session).catch(error => {
+        // A microphone may still be reconnecting, and most of the meeting may be ahead.
+        const first = !session.failure;
+        session.failure = message(error);
+        session.retryAt = this.host.now() + RETRY_MS;
+        session.state = 'armed';
+        this.changed();
+        if (first) this.host.notify(`“${session.event.title}” is not being recorded yet: ${session.failure} Trying again until it ends.`);
+      });
     }
   }
 
   private tickRecording(session: Session): void {
     const now = this.host.now();
     const current = this.host.lookup(session.event);
-    // An event moved to another time no longer says when this meeting ends.
-    if (current && !current.allDay && Date.parse(current.start) <= now) session.event = snapshot(current);
+    // An event moved to another time no longer says when this meeting ends, and an end already past would stop it unasked.
+    if (current && !current.allDay && Date.parse(current.start) <= now && Date.parse(current.end) > now) session.event = snapshot(current);
     const end = this.endOf(session);
     if (now >= end && session.stopAt === end) void this.finish(session);
     else if (now >= end + GRACE_MS) void this.finish(session, `Nobody answered, so the recording was stopped ${GRACE_MS / 60_000} minutes after the end.`);
@@ -198,16 +219,16 @@ export class MeetingRecorder {
 
   private endOf(session: Session): number { return Math.max(Date.parse(session.event.end), session.until ?? 0); }
 
-  private async begin(session: Session): Promise<void> {
+  private begin(session: Session): Promise<void> { return session.work = this.start(session); }
+
+  private async start(session: Session): Promise<void> {
     session.state = 'starting';
     this.host.changed();
     let endedEarly: string | undefined;
-    try {
-      session.capture = await this.host.capture(session.event, session.notePath, reason => {
-        endedEarly = reason;
-        if (session.state === 'recording') void this.finish(session, reason);
-      });
-    } catch (error) { this.drop(session); throw error; }
+    session.capture = await this.host.capture(session.event, session.notePath, reason => {
+      endedEarly = reason;
+      if (session.state === 'recording') void this.finish(session, reason);
+    });
     session.state = 'recording';
     session.startedAt = this.host.now();
     this.changed();
@@ -216,16 +237,20 @@ export class MeetingRecorder {
     this.tick();
   }
 
-  private async finish(session: Session, reason = ''): Promise<void> {
-    if (session.state !== 'recording' || !session.capture) return;
+  private finish(session: Session, reason = ''): Promise<void> {
+    if (session.state !== 'recording' || !session.capture) return session.work ?? Promise.resolve();
     session.state = 'saving';
+    return session.work = this.saveAudio(session, session.capture, reason);
+  }
+
+  private async saveAudio(session: Session, capture: Capture, reason: string): Promise<void> {
     session.hideQuestion?.();
     session.hideQuestion = undefined;
     this.host.changed();
     let problem = '';
-    try { await session.capture.stop(); }
+    try { await capture.stop(); }
     catch (error) { problem = ` The end may be missing: ${message(error)}`; }
-    const path = session.capture.path();
+    const path = capture.path();
     const linked = await this.link(session.notePath, path);
     this.drop(session);
     this.host.notify(`${reason ? `${reason} ` : ''}Saved the recording of “${session.event.title}” to ${path}.${problem}${linked}`);
@@ -251,7 +276,7 @@ export class MeetingRecorder {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    await Promise.all([...this.sessions.values()].map(session => this.finish(session)));
+    await Promise.allSettled([...this.sessions.values()].map(session => session.state === 'recording' ? this.finish(session) : session.work));
   }
 
   private drop(session: Session): void {

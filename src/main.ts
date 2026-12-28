@@ -2,7 +2,7 @@ import { MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, getLinkpath,
 import moment from 'moment-timezone';
 import { CalendarNoteView, CALENDAR_VIEW_TYPE } from './calendar-view';
 import { AgendaView, AGENDA_VIEW_TYPE, AGENDA_HOVER_SOURCE } from './agenda-view';
-import { unionRange } from './agenda-layout';
+import { dayRange, eventsOnDay, unionRange } from './agenda-layout';
 import { MonthsView, MONTHS_VIEW_TYPE } from './months-view';
 import { calendarOpenModeForClick, ensureBelowFileExplorer, leafBelowFileExplorer, openCalendarLeaf, type CalendarOpenMode } from './calendar-open';
 import { EventPropertiesController } from './event-properties';
@@ -44,7 +44,6 @@ import { canTrim } from './audio-trim';
 import { TrimAudioModal } from './trim-modal';
 import { dailyDateOf } from './daily-migration';
 import { parseEventNote } from './notes';
-import { eventsOnDay } from './agenda-layout';
 
 export default class CalendarNotePlugin extends Plugin {
   store!: CalendarStore;
@@ -226,6 +225,9 @@ export default class CalendarNotePlugin extends Plugin {
       void this.runAction(async () => { await this.notes.finalizePendingRenames(); }).then(() => this.rescan())
         .finally(() => { this.recordingReady = true; });
       void this.recording?.recorder.restore();
+      // Feeds follow a reschedule only while some range is shown, and no calendar may be open.
+      const waiting = this.recording?.recorder.active.find(({ event }) => event.sourceId !== 'local');
+      if (waiting) void this.loadRecordingDay(dateAt(waiting.event.start, this.store.state.settings.timeZone).format('YYYY-MM-DD'));
       this.scheduleMoves();
       this.subscriptions.start();
       if (this.store.state.settings.monthsOnStartup) void ensureBelowFileExplorer(this.app.workspace, MONTHS_VIEW_TYPE);
@@ -540,7 +542,8 @@ export default class CalendarNotePlugin extends Plugin {
           const note = parseEventNote(await vault.read(file), file.path);
           return note ? [{ ...note, sourceId: note.source ?? 'local' }] : [];
         }
-        // The calendar may show another month, so feeds are asked for every event they have.
+        // No open calendar may show this day, and feeds hold only the events of the days shown.
+        await this.loadRecordingDay(target.date);
         const known = new Map([...this.subscriptions.getEvents({ start: new Date(0).toISOString(), end: new Date(8640000000000000).toISOString() }), ...this.events]
           .map(event => [event.id, event]));
         return eventsOnDay([...known.values()], target.date, zone()).timed.map(placed => placed.event)
@@ -553,13 +556,20 @@ export default class CalendarNotePlugin extends Plugin {
       statusBar: this.addStatusBarItem(),
     });
     this.registerInterval(window.setInterval(() => { if (this.recordingReady) recording.tick(); }, 1000));
-    this.registerEvent(workspace.on('file-open', () => { recording.sync(); }));
-    this.registerEvent(metadataCache.on('changed', () => { recording.sync(); }));
-    this.registerEvent(vault.on('rename', (file, oldPath) => { recording.recorder.renamed(oldPath, file.path); }));
+    this.registerEvent(workspace.on('file-open', () => { this.addTitleActions(); }));
+    this.registerEvent(metadataCache.on('changed', () => { this.addTitleActions(); }));
+    this.registerEvent(vault.on('rename', (file, oldPath) => { recording.recorder.renamed(oldPath, file.path); this.addTitleActions(); }));
     this.registerEvent(workspace.on('quit', tasks => { tasks.addPromise(recording.recorder.dispose()); }));
-    const embeds = (doc: Document) => { this.registerDomEvent(doc, 'contextmenu', event => { this.audioEmbedMenu(event); }, { capture: true }); };
+    const seen = new WeakSet<Document>();
+    const embeds = (doc: Document) => {
+      if (seen.has(doc)) return;
+      seen.add(doc);
+      this.registerDomEvent(doc, 'contextmenu', event => { this.audioEmbedMenu(event); }, { capture: true });
+    };
     embeds(document);
     this.registerEvent(workspace.on('window-open', opened => { embeds(opened.doc); }));
+    // Pop-out windows that were open before the plugin loaded.
+    workspace.onLayoutReady(() => { workspace.iterateAllLeaves(leaf => { embeds(leaf.view.containerEl.ownerDocument); }); });
   }
 
   /** An event's own times are in its Event Note; a Daily Note stands for every event of its day. */
@@ -578,9 +588,29 @@ export default class CalendarNotePlugin extends Plugin {
     return undefined;
   }
 
+  /** Expand the feeds over `day` from what is cached; the network refresh follows in the background. */
+  private async loadRecordingDay(day: string): Promise<void> {
+    const { sources, timeZone } = this.store.state.settings;
+    if (!this.recording || !sources.some(source => source.enabled && source.url.trim())) return;
+    if (!this.ready || this.store.recoveryConflict || this.writeHold.active) return;
+    const range = dayRange(day, day, timeZone);
+    if (Date.parse(range.end) <= Date.now()) return;
+    this.ranges.set(this.recording, range);
+    const next = unionRange(this.ranges.values()) ?? range;
+    if (this.range?.start === next.start && this.range.end === next.end) return;
+    this.range = next;
+    await this.runAction(() => this.subscriptions.setRange(next));
+    void this.refresh(false);
+  }
+
   private recordedEvent({ id, sourceId }: RecordedEvent): RecordedEvent | null | undefined {
     const listed = this.eventById(id);
-    if (sourceId === 'local') return listed ?? (this.scanned ? null : undefined);
+    if (sourceId === 'local') {
+      if (listed || !this.scanned) return listed;
+      // A scan also skips notes that share an event_id; only an event without any note was deleted.
+      const held = this.app.vault.getMarkdownFiles().some(file => this.app.metadataCache.getFileCache(file)?.frontmatter?.event_id === id);
+      return held ? undefined : null;
+    }
     const accepted = this.store.state.sourceCaches[sourceId]?.accepted[id]?.event;
     if (accepted?.status === 'cancelled' || accepted?.status === 'removed') return null;
     return listed ?? (accepted && this.sync.effectiveEvent(accepted));
@@ -588,11 +618,18 @@ export default class CalendarNotePlugin extends Plugin {
 
   /** Obsidian has no file menu on an embedded player, so a right-click there opens the audio file's. */
   private audioEmbedMenu(event: MouseEvent): void {
-    const embed = event.target instanceof Element ? event.target.closest('.internal-embed[src]') : null;
+    const target = event.targetNode;
+    const embed = target?.instanceOf(Element) ? target.closest('.internal-embed[src]') : null;
     if (!embed || !embed.querySelector('audio, video')) return;
     const view = this.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view).find(item => item.containerEl.contains(embed));
     const source = view instanceof MarkdownView ? view.file?.path ?? '' : '';
-    const file = this.app.metadataCache.getFirstLinkpathDest(getLinkpath(embed.getAttribute('src') ?? ''), source);
+    // A link inside an embedded note is relative to that note.
+    const resolve = (element: Element): TFile | null => {
+      const outer = element.parentElement?.closest('.internal-embed[src]');
+      const from = outer ? resolve(outer)?.path ?? source : source;
+      return this.app.metadataCache.getFirstLinkpathDest(getLinkpath(element.getAttribute('src') ?? ''), from);
+    };
+    const file = resolve(embed);
     if (!file || !canTrim(file.extension)) return;
     event.preventDefault();
     event.stopPropagation();

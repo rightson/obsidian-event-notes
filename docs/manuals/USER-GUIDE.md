@@ -31,7 +31,7 @@ The audio is saved where Obsidian keeps attachments (**Settings → Files and li
 
 ### Trim a recording
 
-Right-click an audio file in a note or in the file explorer and choose **Trim audio…**. Set **Keep from** and **Keep until** with the sliders, by typing a time such as `1:05:00`, or from the player's position; **Play part to keep** lets you check it. **Trim** replaces the file with that part, so links keep working, and deletes the original the way Obsidian's **Deleted files** setting says. The audio is not encoded again, so quality does not change. This works with webm, m4a, mp3, wav, ogg, opus, flac, and aac files.
+Right-click an audio file in a note or in the file explorer and choose **Trim audio…**. Set **Keep from** and **Keep until** with the sliders, by typing a time such as `1:05:00`, or from the player's position; **Play part to keep** lets you check it. **Trim** replaces the file with that part, so links keep working, and deletes the original the way Obsidian's **Deleted files** setting says. The audio is not encoded again, so quality does not change. This works with webm, m4a, mp3, wav, ogg, opus, and aac files with one audio track.
 
 ## Event Note problems
 

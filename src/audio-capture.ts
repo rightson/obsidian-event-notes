@@ -31,13 +31,19 @@ export async function captureMicrophone(app: App, name: string, notePath: string
   if (!format) throw new Error('This version of Obsidian cannot record audio.');
   const [mimeType, extension] = format;
   const stream = await openMicrophone();
-  let file: TFile;
+  let created: TFile | undefined;
   let recorder: MediaRecorder;
   try {
     recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: BITS_PER_SECOND });
     const path = await app.fileManager.getAvailablePathForAttachment(`${name}.${extension}`, notePath);
-    file = await app.vault.createBinary(path, new ArrayBuffer(0));
-  } catch (error) { release(stream); throw error; }
+    created = await app.vault.createBinary(path, new ArrayBuffer(0));
+    recorder.start(CHUNK_MS);
+  } catch (error) {
+    release(stream);
+    if (created) await app.vault.delete(created).catch(() => undefined);
+    throw error;
+  }
+  const file = created;
 
   let writing: Promise<void> = Promise.resolve();
   let failure: unknown;
@@ -58,7 +64,6 @@ export async function captureMicrophone(app: App, name: string, notePath: string
   });
   // The recorder stops by itself when the microphone goes away.
   recorder.addEventListener('stop', () => { release(stream); if (!stopping) ended('The microphone was disconnected.'); });
-  recorder.start(CHUNK_MS);
   return {
     path: () => file.path,
     async stop() {
