@@ -183,6 +183,8 @@ export class MeetingRecorder {
       return;
     }
     if (current && (current.start !== session.event.start || current.end !== session.event.end || current.title !== session.event.title)) {
+      // A start still ahead is a new attempt, so its failure is reported again.
+      if (Date.parse(current.start) > this.host.now()) session.failure = session.retryAt = undefined;
       session.event = snapshot(current);
       this.changed();
     }

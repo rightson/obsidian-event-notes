@@ -7,7 +7,9 @@ import {
 const INPUTS = [WEBM, MATROSKA, MP4, QTFF, MP3, WAVE, OGG, ADTS];
 // FLAC is left out: its frames carry their own position, so a copied part would seek to the wrong place.
 const OUTPUTS: Record<string, () => OutputFormat> = {
-  webm: () => new WebMOutputFormat(), m4a: () => new Mp4OutputFormat(), mp3: () => new Mp3OutputFormat(), wav: () => new WavOutputFormat(),
+  webm: () => new WebMOutputFormat(), m4a: () => new Mp4OutputFormat(), mp3: () => new Mp3OutputFormat(), 
+  // The default WAV tags cannot hold Chinese titles.
+  wav: () => new WavOutputFormat({ metadataFormat: 'id3' }),
   ogg: () => new OggOutputFormat(), oga: () => new OggOutputFormat(), opus: () => new OggOutputFormat(),
   aac: () => new AdtsOutputFormat(),
 };

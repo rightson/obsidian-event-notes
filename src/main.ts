@@ -226,7 +226,7 @@ export default class CalendarNotePlugin extends Plugin {
         .finally(() => { this.recordingReady = true; });
       void this.recording?.recorder.restore();
       // Feeds follow a reschedule only while some range is shown, and no calendar may be open.
-      const waiting = this.recording?.recorder.active.find(({ event }) => event.sourceId !== 'local');
+      const waiting = this.recording?.recorder.active.find(({ event }) => event.sourceId !== 'local' && Date.parse(event.end) > Date.now());
       if (waiting) void this.loadRecordingDay(dateAt(waiting.event.start, this.store.state.settings.timeZone).format('YYYY-MM-DD'));
       this.scheduleMoves();
       this.subscriptions.start();
@@ -543,11 +543,15 @@ export default class CalendarNotePlugin extends Plugin {
           return note ? [{ ...note, sourceId: note.source ?? 'local' }] : [];
         }
         // No open calendar may show this day, and feeds hold only the events of the days shown.
-        await this.loadRecordingDay(target.date);
+        // A slow feed download must not hold up the events already known.
+        const loaded = await Promise.race([this.loadRecordingDay(target.date).then(() => true),
+          new Promise<boolean>(resolve => { window.setTimeout(() => { resolve(false); }, 2000); })]);
         const known = new Map([...this.subscriptions.getEvents({ start: new Date(0).toISOString(), end: new Date(8640000000000000).toISOString() }), ...this.events]
           .map(event => [event.id, event]));
-        return eventsOnDay([...known.values()], target.date, zone()).timed.map(placed => placed.event)
+        const events = eventsOnDay([...known.values()], target.date, zone()).timed.map(placed => placed.event)
           .filter(event => Date.parse(event.end) > Date.now() || recording.recorder.stateOf(event.id));
+        if (!loaded && !events.length) throw new Error('Your calendars are still loading. Try again in a moment.');
+        return events;
       },
       lookup: event => this.recordedEvent(event),
       ganttAction: view => this.ganttActionViews.get(view),
@@ -597,10 +601,11 @@ export default class CalendarNotePlugin extends Plugin {
     if (Date.parse(range.end) <= Date.now()) return;
     this.ranges.set(this.recording, range);
     const next = unionRange(this.ranges.values()) ?? range;
-    if (this.range?.start === next.start && this.range.end === next.end) return;
+    const changed = this.range?.start !== next.start || this.range.end !== next.end;
     this.range = next;
+    // Even an unchanged range may still be waiting for its turn to be expanded.
     await this.runAction(() => this.subscriptions.setRange(next));
-    void this.refresh(false);
+    if (changed) void this.refresh(false);
   }
 
   private recordedEvent({ id, sourceId }: RecordedEvent): RecordedEvent | null | undefined {

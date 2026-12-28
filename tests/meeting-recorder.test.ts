@@ -153,6 +153,17 @@ test('an automatic start is tried again while the event lasts, and an event with
   assert.equal(h.recorder.stateOf('local|a'), 'recording');
 });
 
+test('a failed start is reported again after the event moves to a later time', async () => {
+  const h = harness('08:00');
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.microphone = false;
+  await h.go('09:00');
+  h.calendar.set('local|a', meeting('local|a', '14:00', '15:00'));
+  await h.go('09:01');
+  await h.go('14:00');
+  assert.equal(h.notices.filter(text => /not being recorded yet/.test(text)).length, 2);
+});
+
 test('quitting waits for a recording that is already being saved', async () => {
   const h = harness('09:58');
   await h.recorder.arm(meeting(), 'Note.md');
