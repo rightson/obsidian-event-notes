@@ -1,4 +1,4 @@
-import { MarkdownView, Modal, Notice, Plugin, TFile, TFolder, normalizePath, requestUrl, type WorkspaceLeaf } from 'obsidian';
+import { MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, getLinkpath, normalizePath, requestUrl, type WorkspaceLeaf } from 'obsidian';
 import moment from 'moment-timezone';
 import { CalendarNoteView, CALENDAR_VIEW_TYPE } from './calendar-view';
 import { AgendaView, AGENDA_VIEW_TYPE, AGENDA_HOVER_SOURCE } from './agenda-view';
@@ -38,6 +38,13 @@ import { ProjectWriter } from './project-writer';
 import { replaceLine } from './project-edit';
 import { ensureBlockId } from './annotation';
 import type { TaskEvent } from './tasks';
+import { RecordingControls, type RecordingTarget } from './recording-controls';
+import type { RecordedEvent } from './meeting-recorder';
+import { canTrim } from './audio-trim';
+import { TrimAudioModal } from './trim-modal';
+import { dailyDateOf } from './daily-migration';
+import { parseEventNote } from './notes';
+import { eventsOnDay } from './agenda-layout';
 
 export default class CalendarNotePlugin extends Plugin {
   store!: CalendarStore;
@@ -71,8 +78,12 @@ export default class CalendarNotePlugin extends Plugin {
   private importModal?: ImportProblemsModal;
   projects!: ProjectIndex;
   projectWriter!: ProjectWriter;
-  private ganttActionViews = new WeakSet<MarkdownView>();
+  private ganttActionViews = new WeakMap<MarkdownView, HTMLElement>();
   private ganttActions = new Set<HTMLElement>();
+  private recording?: RecordingControls;
+  private scanned = false;
+  /** The first scan is over, so waiting recordings know their events' current times. */
+  private recordingReady = false;
   private ribbonIcons = new Map<string, HTMLElement>();
   private projectsScanned = false;
 
@@ -137,11 +148,15 @@ export default class CalendarNotePlugin extends Plugin {
       return true;
     } });
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+      if (file instanceof TFile && canTrim(file.extension)) {
+        menu.addItem(item => item.setTitle('Trim audio…').setIcon('scissors').onClick(() => { this.trimAudio(file); }));
+      }
       if (!(file instanceof TFile) || file.extension !== 'md') return;
       menu.addItem(item => item.setTitle('Open as Gantt').setIcon(ganttIcon()).onClick(() => void this.openGantt(file)));
     }));
-    this.registerEvent(this.app.workspace.on('layout-change', () => this.addGanttActions()));
-    this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.addGanttActions()));
+    this.registerEvent(this.app.workspace.on('layout-change', () => this.addTitleActions()));
+    this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.addTitleActions()));
+    this.registerRecording();
     this.registerEvent(this.app.metadataCache.on('changed', (file, data, cache) => this.projects.update(file, data, cache)));
     this.registerEvent(this.app.metadataCache.on('deleted', file => this.projects.remove(file.path)));
     this.registerEvent(this.app.metadataCache.on('resolved', () => {
@@ -206,9 +221,11 @@ export default class CalendarNotePlugin extends Plugin {
     this.app.workspace.onLayoutReady(() => {
       if (this.disposed) return;
       this.ready = true;
-      this.addGanttActions();
+      this.addTitleActions();
       void this.projects.scanAll();
-      void this.runAction(async () => { await this.notes.finalizePendingRenames(); }).then(() => this.rescan());
+      void this.runAction(async () => { await this.notes.finalizePendingRenames(); }).then(() => this.rescan())
+        .finally(() => { this.recordingReady = true; });
+      void this.recording?.recorder.restore();
       this.scheduleMoves();
       this.subscriptions.start();
       if (this.store.state.settings.monthsOnStartup) void ensureBelowFileExplorer(this.app.workspace, MONTHS_VIEW_TYPE);
@@ -225,6 +242,7 @@ export default class CalendarNotePlugin extends Plugin {
     this.restoreRenameFile?.();
     if (this.scanTimer) window.clearTimeout(this.scanTimer);
     this.subscriptions?.dispose();
+    this.recording?.dispose();
     for (const action of this.ganttActions) action.remove();
   }
 
@@ -400,6 +418,7 @@ export default class CalendarNotePlugin extends Plugin {
           this.scanAgain = false;
           const scanned = await this.notes.scanEvents();
           this.events = scanned;
+          this.scanned = true;
           this.updateEventsFromCache();
           this.refreshViews();
           const diagnostic = this.notes.diagnostics.join('\n');
@@ -505,13 +524,96 @@ export default class CalendarNotePlugin extends Plugin {
     await target.setViewState({ type: GANTT_VIEW_TYPE, state: { file: file.path, mode: 'table' }, active: true });
   }
 
+  private addTitleActions(): void {
+    this.addGanttActions();
+    this.recording?.sync();
+  }
+
+  private registerRecording(): void {
+    const { workspace, vault, metadataCache } = this.app;
+    const zone = () => this.store.state.settings.timeZone;
+    const recording: RecordingControls = this.recording = new RecordingControls({
+      app: this.app,
+      target: file => this.recordingTarget(file),
+      events: async (file, target): Promise<RecordedEvent[]> => {
+        if (target.kind === 'event') {
+          const note = parseEventNote(await vault.read(file), file.path);
+          return note ? [{ ...note, sourceId: note.source ?? 'local' }] : [];
+        }
+        // The calendar may show another month, so feeds are asked for every event they have.
+        const known = new Map([...this.subscriptions.getEvents({ start: new Date(0).toISOString(), end: new Date(8640000000000000).toISOString() }), ...this.events]
+          .map(event => [event.id, event]));
+        return eventsOnDay([...known.values()], target.date, zone()).timed.map(placed => placed.event)
+          .filter(event => Date.parse(event.end) > Date.now() || recording.recorder.stateOf(event.id));
+      },
+      lookup: event => this.recordedEvent(event),
+      ganttAction: view => this.ganttActionViews.get(view),
+      editorFor: path => this.projectWriter.editorFor(path),
+      format: (time, format) => dateAt(new Date(time), zone()).format(format),
+      statusBar: this.addStatusBarItem(),
+    });
+    this.registerInterval(window.setInterval(() => { if (this.recordingReady) recording.tick(); }, 1000));
+    this.registerEvent(workspace.on('file-open', () => { recording.sync(); }));
+    this.registerEvent(metadataCache.on('changed', () => { recording.sync(); }));
+    this.registerEvent(vault.on('rename', (file, oldPath) => { recording.recorder.renamed(oldPath, file.path); }));
+    this.registerEvent(workspace.on('quit', tasks => { tasks.addPromise(recording.recorder.dispose()); }));
+    const embeds = (doc: Document) => { this.registerDomEvent(doc, 'contextmenu', event => { this.audioEmbedMenu(event); }, { capture: true }); };
+    embeds(document);
+    this.registerEvent(workspace.on('window-open', opened => { embeds(opened.doc); }));
+  }
+
+  /** An event's own times are in its Event Note; a Daily Note stands for every event of its day. */
+  private recordingTarget(file: TFile): RecordingTarget | undefined {
+    if (file.extension !== 'md') return undefined;
+    if (this.isEventNote(file)) return { kind: 'event', eventId: String(this.app.metadataCache.getFileCache(file)?.frontmatter?.event_id) };
+    const settings = this.store.state.settings;
+    const { locale, weekMode, weekStart, timeZone } = settings;
+    try {
+      const { folder, format } = resolveDailySettings(this.app, settings);
+      for (const layout of [format, settings.dailyFormerFormat].filter(Boolean)) {
+        const date = dailyDateOf(file.path, { folder, format: layout }, { rules: { locale, weekMode, weekStart }, zone: timeZone });
+        if (date) return { kind: 'daily', date };
+      }
+    } catch { /* settings that name no Daily Note give it no button */ }
+    return undefined;
+  }
+
+  private recordedEvent({ id, sourceId }: RecordedEvent): RecordedEvent | null | undefined {
+    const listed = this.eventById(id);
+    if (sourceId === 'local') return listed ?? (this.scanned ? null : undefined);
+    const accepted = this.store.state.sourceCaches[sourceId]?.accepted[id]?.event;
+    if (accepted?.status === 'cancelled' || accepted?.status === 'removed') return null;
+    return listed ?? (accepted && this.sync.effectiveEvent(accepted));
+  }
+
+  /** Obsidian has no file menu on an embedded player, so a right-click there opens the audio file's. */
+  private audioEmbedMenu(event: MouseEvent): void {
+    const embed = event.target instanceof Element ? event.target.closest('.internal-embed[src]') : null;
+    if (!embed || !embed.querySelector('audio, video')) return;
+    const view = this.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view).find(item => item.containerEl.contains(embed));
+    const source = view instanceof MarkdownView ? view.file?.path ?? '' : '';
+    const file = this.app.metadataCache.getFirstLinkpathDest(getLinkpath(embed.getAttribute('src') ?? ''), source);
+    if (!file || !canTrim(file.extension)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const menu = new Menu();
+    this.app.workspace.trigger('file-menu', menu, file, 'link-context-menu');
+    menu.showAtMouseEvent(event);
+  }
+
+  private trimAudio(file: TFile): void {
+    if (this.recording?.recorder.isWriting(file.path)) { new Notice('Stop this recording before trimming it.'); return; }
+    new TrimAudioModal(this.app, file).open();
+  }
+
   /** A title bar button on every Markdown view. */
   private addGanttActions(): void {
     for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
       const view = leaf.view;
       if (!(view instanceof MarkdownView) || this.ganttActionViews.has(view)) continue;
-      this.ganttActionViews.add(view);
-      this.ganttActions.add(view.addAction(ganttIcon(), 'Open as Gantt', () => { if (view.file) void this.openGantt(view.file, view.leaf); }));
+      const action = view.addAction(ganttIcon(), 'Open as Gantt', () => { if (view.file) void this.openGantt(view.file, view.leaf); });
+      this.ganttActionViews.set(view, action);
+      this.ganttActions.add(action);
     }
   }
 

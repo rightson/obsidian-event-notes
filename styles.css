@@ -548,3 +548,15 @@ body:not(.is-phone) .modal.cn-event-modal { width: min(1100px, 80vw); min-width:
 .cn-import-event dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; font-size: var(--font-ui-small); }
 .cn-import-event dt { color: var(--text-muted); }
 .cn-import-event dd { margin: 0; user-select: text; }
+
+/* Meeting recording and audio trimming */
+.view-action.cn-is-recording { color: var(--text-error); }
+.view-action.cn-is-armed { color: var(--text-accent); }
+.cn-recording-status { color: var(--text-error); font-variant-numeric: tabular-nums; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cn-recording-hint { margin-top: 4px; font-size: var(--font-ui-smaller); opacity: 0.8; }
+.cn-recording-answers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cn-trim-player { width: 100%; }
+.cn-trim-track { position: relative; height: 8px; margin: 12px 0; border-radius: 4px; background: var(--background-modifier-border); overflow: hidden; }
+.cn-trim-kept { position: absolute; inset: 0 auto 0 var(--cn-trim-start, 0%); width: var(--cn-trim-width, 100%); background: var(--interactive-accent); }
+.cn-trim-row { display: grid; grid-template-columns: 6em 1fr 7em max-content; align-items: center; gap: 8px; margin-bottom: 8px; }
+.cn-trim-hint { color: var(--text-muted); font-size: var(--font-ui-small); }

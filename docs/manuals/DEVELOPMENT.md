@@ -89,6 +89,10 @@ Earlier native subscription QA for the committed ICS fixes passed in Obsidian 1.
 
 The Table and Chart were exercised only in headless Chromium against a stubbed Obsidian API with the example from the user guide: rendering, a late target, bar drag, dropping an unscheduled row, +10, editing an End cell, an unreadable Start cell, and an assignee chip, each checked against the resulting note text. The compact table, hover/focus/tap progress buttons, renaming (plain, with remark, checkbox and `^id`, empty name, Task Note rename with the rename preview, Undo, and the not-updated-links notice), outline levels and Alt-click, collapsed summary bars, Task column resize (pointer, keys, reset, clamping), the four zoom levels, fit, Ctrl+wheel, a whole-day bar drag at week zoom, and the view state round trip were checked the same way, with approximated Obsidian light and dark theme variables. Obsidian's real stylesheet and `fileManager.renameFile` were not part of that run. The editor-transaction path, the diff modal, Undo, person and Task Note creation, the title bar button and file menu, and the calendar's task entries and scheduling have not been run in Obsidian.
 
+### Meeting recording and audio trimming
+
+`src/meeting-recorder.ts` decides when a recording starts, asks, and stops; it compares the clock on a one-second tick and has automated coverage in `tests/meeting-recorder.test.ts`. `src/audio-capture.ts` appends `MediaRecorder` chunks to the attachment, `src/recording-controls.ts` holds the buttons, status bar, and question, and `src/audio-trim.ts` copies the kept audio packets into a new file with [Mediabunny](https://mediabunny.dev/) (`tests/audio-trim.test.ts`). Waiting and running recordings are kept in Obsidian's per-device local storage. Recording with a fake microphone, stopping, embedding, and trimming were exercised in headless Chromium against a stubbed Obsidian API; none of it has had native QA.
+
 ## Automated checks and controlled feed testing
 
 Run `npm run typecheck` and `npm test` before packaging. Tests cover date/week rules, provider setting resolution, note/path handling, ICS parsing, subscription refresh behavior, source reconciliation/history, and storage recovery. They run against test adapters and fixtures; they do not prove behavior in an installed Obsidian app.
@@ -149,6 +153,8 @@ Gantt native checks (not yet run; use a disposable Vault with `npm run dev -- /a
 - Drag the Task column edge to its minimum and maximum, use the arrow keys, double-click to reset, and reload; the width remains.
 - Zoom Day/Week/Month/Quarter and fit; Ctrl/Cmd+scroll and a trackpad pinch keep the day under the pointer; at Quarter, drag a bar and check the note moves by whole days; reload and the zoom remains.
 - In the main calendar, confirm the tasks appear in the all-day row in light and dark themes, cannot be dragged, and that **Schedule on <day>…** on the third day of the API bar creates a timed Event Note with `task: "[[<project>#^id]]"` and adds `^id` to the API line; **Open Project Note** opens at that line.
+- Record button: left of **Open as Gantt** on Event Notes and Daily Notes, absent on other notes, and updated when another note opens in the same tab. Record an event about to start, leave the question unanswered, and check the recording stops 10 minutes after the end and is embedded. Check the microphone permission prompt on macOS, and the system notification with Obsidian in the background.
+- Right-click a recording in Live Preview, Reading view, a pop-out window, and the file explorer; **Trim audio…** appears once, and the embed plays the trimmed audio.
 
 Record additional Obsidian version, OS, test Vault description, fixture IDs (never private URLs), and pass/fail notes here as QA continues. Native behavior outside the verified scenarios above remains unverified.
 
