@@ -278,7 +278,7 @@ export class MeetingRecorder {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    await Promise.allSettled([...this.sessions.values()].map(session => session.state === 'recording' ? this.finish(session) : session.work));
+    await Promise.allSettled([...this.sessions.values()].map(session => this.finish(session)));
   }
 
   private drop(session: Session): void {

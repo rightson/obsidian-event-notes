@@ -40,7 +40,7 @@ export async function captureMicrophone(app: App, name: string, notePath: string
     recorder.start(CHUNK_MS);
   } catch (error) {
     release(stream);
-    if (created) await app.vault.delete(created).catch(() => undefined);
+    if (created) await app.fileManager.trashFile(created).catch(() => undefined);
     throw error;
   }
   const file = created;
