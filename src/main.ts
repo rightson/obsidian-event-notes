@@ -21,6 +21,7 @@ import { createObsidianStoreIO, ensureParentFolder } from './vault-adapter';
 import { migrateLegacyData } from './migrate';
 import { EventNoteService, type ChooseNote } from './events';
 import { SubscriptionService, type RefreshOptions } from './subscriptions';
+import type { OpenNotice } from './open-notice';
 import { RefreshNotice } from './refresh-notice';
 import { ImportProblemsModal } from './import-problems-modal';
 import { importReports, type CalendarImportReport } from './import-problems';
@@ -62,6 +63,8 @@ export default class CalendarNotePlugin extends Plugin {
     void this.refresh(false);
   });
   private ready = false;
+  /** Event Notes being opened, by event ID, with the notice following each. */
+  readonly openingNotes = new Map<string, OpenNotice>();
   private lastDiagnostics = '';
   private restoreRenameFile?: () => void;
   private eventProperties?: EventPropertiesController;

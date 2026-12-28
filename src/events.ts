@@ -2,9 +2,10 @@ import type { App, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian';
 import { dateAt, eventCalendarDate, weekInfo } from './date';
 import { dailyNotePath, eventNotePath, followPatternPath, weeklyNotePath } from './paths';
 import { resolveDailySettings, resolveWeeklySettings, resolveWeekRules } from './settings';
-import { pathKey, type NoteLink } from './state';
+import { claimPath, pathKey, type NoteLink } from './state';
 import { CalendarStore, type PlannedWrite } from './store';
 import type { CalendarEvent, Interval, PluginSettings } from './types';
+import type { OpenProgress } from './open-progress';
 import { type ParsedEventNote, adoptEventFrontmatter, assertValidFrontmatter, detachEventFrontmatter, eventBullet, eventBulletText, hasEventBullet, managedEventKeys, newEventNote, parseEventNote, removeDuplicateEventNoteTitle, removeEventBullets, restoreEventFrontmatter, upsertEventBullet, validateEventInterval, validateInterval, writeEventFrontmatter } from './notes';
 import { matchNotesToEvents, mergeNoteText, noteEvent, summaryMessage, type EventNoteProblem, type NoteFacts, type NoteReference } from './note-problems';
 
@@ -76,31 +77,35 @@ export class EventNoteService {
   // Never cache note bodies. Plans and orphan adoption read their targets afresh.
   private readonly identities = new Map<string, { revision: unknown; note: ParsedEventNote | null }>();
 
-  private async findEventPath(id: string, visit?: (path: string, note: ParsedEventNote) => void): Promise<string | null> {
+  private async findEventPath(id: string, visit?: (path: string, note: ParsedEventNote) => void,
+    progress?: (done: number, total: number) => void): Promise<string | null> {
     const io = this.store.io;
     const paths = await io.listMarkdown();
     const notes = new Array<ParsedEventNote | null>(paths.length);
+    // Read only notes that neither an earlier read nor Obsidian's index can answer for.
+    const unread: { index: number; path: string; revision: unknown }[] = [];
+    for (const [index, path] of paths.entries()) {
+      const revision = io.markdownRevision?.(path);
+      const cached = this.identities.get(path);
+      if (cached && cached.revision === revision) notes[index] = cached.note;
+      else if (!io.lacksEventId?.(path)) unread.push({ index, path, revision });
+    }
     let next = 0;
+    let done = 0;
     // Bound cold-start I/O and keep vault order for the duplicate chooser.
     const worker = async () => {
-      while (next < paths.length) {
-        const index = next++;
-        const path = paths[index];
-        const revision = io.markdownRevision?.(path);
-        const cached = this.identities.get(path);
-        if (cached && cached.revision === revision) {
-          notes[index] = cached.note;
-          continue;
-        }
+      while (next < unread.length) {
+        const { index, path, revision } = unread[next++];
         const content = await io.read(path);
         let note: ParsedEventNote | null = null;
         try { if (content?.includes('event_id:')) note = parseEventNote(content, path); }
         catch { /* malformed notes are reported by scanEvents */ }
         if (revision !== undefined && (note || !content?.includes('event_id:'))) this.identities.set(path, { revision, note });
         notes[index] = note;
+        progress?.(++done, unread.length);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(6, paths.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(6, unread.length) }, worker));
     let match: string | null = null;
     for (const [index, note] of notes.entries()) {
       if (!note) continue;
@@ -149,7 +154,8 @@ export class EventNoteService {
     throw new Error('Could not find an unused Event Note filename.');
   }
 
-  private async assertPathType(path: string, type: 'event' | 'daily' | 'weekly', ownerId?: string): Promise<void> {
+  /** Returns the content of a Daily or Weekly Note, which it has to read, so callers need not read it again. */
+  private async assertPathType(path: string, type: 'event' | 'daily' | 'weekly', ownerId?: string): Promise<string | null> {
     const claim = this.store.state.pathTypes[pathKey(path)];
     if (claim && (claim.type !== type || (type === 'event' && claim.ownerId !== ownerId))) {
       throw new Error(`The ${type} Note path conflicts with an existing ${claim.type} Note: ${path}`);
@@ -163,7 +169,9 @@ export class EventNoteService {
         try { if (parseEventNote(content, path)) throw new Error(`The ${type} Note path is an Event Note.`); }
         catch (error) { if (String(error).includes('is an Event Note')) throw error; }
       }
+      return content;
     }
+    return null;
   }
 
   private async templateContent(path: string, fallback: string, date: string): Promise<string> {
@@ -218,10 +226,12 @@ export class EventNoteService {
     for (const path of markdownPaths) {
       const revision = this.store.io.markdownRevision?.(path);
       const cached = this.identities.get(path);
-      if (cached && cached.revision === revision && !cached.note && !this.lastValid.has(path)) continue;
-      const content = await this.store.io.read(path);
+      const known = cached && cached.revision === revision ? cached.note : undefined;
+      if (!known && !this.lastValid.has(path) && (known === null || this.store.io.lacksEventId?.(path))) continue;
+      // An unchanged Event Note is not read again; a scan follows every change to the vault.
+      const content = known ? '' : await this.store.io.read(path);
       if (content === null) continue;
-      if (!content.includes('event_id:')) {
+      if (!known && !content.includes('event_id:')) {
         if (revision !== undefined) this.identities.set(path, { revision, note: null });
         const remembered = this.lastValid.get(path);
         // A note the user relinked away from is no longer this event's.
@@ -231,13 +241,15 @@ export class EventNoteService {
         continue;
       }
       try {
-        const note = parseEventNote(content, path);
+        const note = known ?? parseEventNote(content, path);
         if (!note) continue;
         if (revision !== undefined) this.identities.set(path, { revision, note });
+        // Only notes that may be reconnected need their text.
+        const text = async () => known ? await this.store.io.read(path) ?? '' : content;
         // Reconnected after this loop, together with any copies of the same note.
         if (note.source && note.uid && !note.id.startsWith('local|') && !configured.has(note.source)
           && !this.store.state.sourceCaches[note.source]?.accepted[note.id]) {
-          orphans.push({ path, content, id: note.id, title: note.title, start: note.start, allDay: note.allDay,
+          orphans.push({ path, content: await text(), id: note.id, title: note.title, start: note.start, allDay: note.allDay,
             uid: note.uid, recurrenceId: note.recurrenceId });
           continue;
         }
@@ -259,11 +271,11 @@ export class EventNoteService {
           const accepted = this.store.state.sourceCaches[note.source]?.accepted[note.id]?.event;
           if (!accepted || accepted.uid !== note.uid || accepted.recurrenceId !== note.recurrenceId) {
             // Reported after the scan, unless a listed event has its start and title.
-            lost.push({ path, content, id: note.id, title: note.title, start: note.start, allDay: note.allDay, cause: 'unlisted', sourceId: note.source });
+            lost.push({ path, content: await text(), id: note.id, title: note.title, start: note.start, allDay: note.allDay, cause: 'unlisted', sourceId: note.source });
             continue;
           }
           if (accepted.status === 'removed') {
-            lost.push({ path, content, id: note.id, title: note.title, start: note.start, allDay: note.allDay, cause: 'removed', sourceId: note.source });
+            lost.push({ path, content: await text(), id: note.id, title: note.title, start: note.start, allDay: note.allDay, cause: 'removed', sourceId: note.source });
           }
           const difference = !sameEffectiveInterval(note, accepted);
           // A changed note interval is a user override, so it keeps the editing minimum.
@@ -662,9 +674,8 @@ export class EventNoteService {
     const noteAfter = noteBefore === null ? newEventNote(event, notePath) : writeEventFrontmatter(noteBefore, event);
     const date = eventCalendarDate(event, settings.timeZone);
     const dailyPath = dailyNotePath(date, this.app, settings);
-    await this.assertPathType(dailyPath, 'daily');
+    const dailyBefore = await this.assertPathType(dailyPath, 'daily');
     if (pathKey(notePath) === pathKey(dailyPath)) throw new Error('Event and Daily Note paths conflict.');
-    const dailyBefore = await this.store.io.read(dailyPath);
     const dailyBase = dailyBefore ?? await this.initialDaily(date);
     const bullet = eventBullet(event, notePath, settings.timeZone);
     const previous: NoteLink | undefined = this.store.state.noteLinks[event.id];
@@ -784,13 +795,14 @@ export class EventNoteService {
    * their Event Notes no longer match. Take over the note the removed calendar
    * left for the same iCal event instead of creating a duplicate beside it.
    */
-  private async adoptOrphanNote(event: CalendarEvent, choose?: ChooseNote, only?: string): Promise<{ event: CalendarEvent; path: string | null }> {
+  private async adoptOrphanNote(event: CalendarEvent, choose?: ChooseNote, only?: string,
+    progress?: (done: number, total: number) => void): Promise<{ event: CalendarEvent; path: string | null }> {
     const configured = new Set(this.getSettings().sources.map(source => source.id));
     const candidates: string[] = [];
     const path = await this.findEventPath(event.id, (path, note) => {
       if (event.sourceId !== 'local' && note.source && !configured.has(note.source) &&
           note.uid === event.uid && note.recurrenceId === event.recurrenceId) candidates.push(path);
-    });
+    }, progress);
     if (path || !candidates.length) return { event, path };
     const orphans: { path: string; content: string; id: string }[] = [];
     for (const path of candidates) {
@@ -850,14 +862,68 @@ export class EventNoteService {
     return orphans.find(orphan => orphan.path === path);
   }
 
-  async openEvent(clicked: CalendarEvent, choose?: ChooseNote, target?: () => WorkspaceLeaf): Promise<string> {
+  /**
+   * Open the event's note, creating it when missing. The note is shown as soon
+   * as it exists; the Daily Note entry and the link follow, since those take
+   * several more file operations, each slow on a scanned disk.
+   */
+  async openEvent(clicked: CalendarEvent, choose?: ChooseNote, target?: () => WorkspaceLeaf, progress: OpenProgress = () => undefined): Promise<string> {
+    progress('queue');
     return this.serialized(async () => {
-      const { event, path } = await this.adoptOrphanNote(clicked, choose);
-      const plan = await this.planWithLookup(event, { addMissing: true }, path);
-      await this.store.commit(plan.writes, state => { state.noteLinks[event.id] = plan.link; });
-      await this.openPath(plan.notePath, target);
-      return plan.notePath;
+      progress('search');
+      const ask: ChooseNote | undefined = choose && (paths => { progress('choose'); return choose(paths); });
+      const { event, path } = await this.adoptOrphanNote(clicked, ask, undefined, (done, total) => progress('search', { done, total }));
+      const shown = await this.openBeforeLinking(event, path, target, progress);
+      progress('link');
+      try {
+        const plan = await this.planWithLookup(event, { addMissing: true }, shown?.path ?? path);
+        // Renamed or deleted since it was shown: do not bring it back. The next open links it.
+        if (shown && plan.writes.some(write => write.path === shown.path && write.before === null)) return shown.path;
+        if (plan.writes.length || JSON.stringify(this.store.state.noteLinks[event.id]) !== JSON.stringify(plan.link)) {
+          await this.store.commit(plan.writes, state => {
+            if (shown?.created) claimPath(state, shown.path, 'event', event.id);
+            state.noteLinks[event.id] = plan.link;
+          });
+        }
+        if (!shown) {
+          progress('open', { path: plan.notePath });
+          await this.openPath(plan.notePath, target);
+        }
+        return plan.notePath;
+      } catch (error) {
+        if (!shown) throw error;
+        throw new Error(`The Event Note is at ${shown.path}, but its Daily Note link could not be updated: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
     });
+  }
+
+  /**
+   * Create the note if needed and show it. An interruption before the link is
+   * saved is harmless: the note carries its event_id, so the next open finds it.
+   * Undefined when the link must be checked or the note rewritten first.
+   */
+  private async openBeforeLinking(event: CalendarEvent, found: string | null, target: (() => WorkspaceLeaf) | undefined,
+    progress: OpenProgress): Promise<{ path: string; created: boolean } | undefined> {
+    if (this.store.recoveryConflict) return undefined;
+    validateEventInterval(event);
+    const path = await this.availableEventPath(event, found);
+    const previous: NoteLink | undefined = this.store.state.noteLinks[event.id];
+    if (previous?.pendingRename) return undefined;
+    // A linked note that is still there may be this event's with its properties damaged.
+    if (previous && previous.eventPath !== path && await this.store.io.read(previous.eventPath) !== null) return undefined;
+    const settings = this.getSettings();
+    const dailyPath = dailyNotePath(eventCalendarDate(event, settings.timeZone), this.app, settings);
+    const dailyClaim = this.store.state.pathTypes[pathKey(dailyPath)];
+    if (pathKey(dailyPath) === pathKey(path) || (dailyClaim && dailyClaim.type !== 'daily')) return undefined;
+    await this.assertPathType(path, 'event', event.id);
+    const content = await this.store.io.read(path);
+    if (content === null) {
+      progress('create', { path });
+      await this.store.io.write(path, null, newEventNote(event, path));
+    } else if (writeEventFrontmatter(content, event) !== content) return undefined;
+    progress('open', { path });
+    await this.openPath(path, target);
+    return { path, created: content === null };
   }
 
   /**
@@ -951,8 +1017,7 @@ export class EventNoteService {
       const settings = this.getSettings();
       const day = dateAt(date, settings.timeZone).format('YYYY-MM-DD');
       const path = dailyNotePath(day, this.app, settings);
-      await this.assertPathType(path, 'daily');
-      const existing = await this.store.io.read(path);
+      const existing = await this.assertPathType(path, 'daily');
       const writes: PlannedWrite[] = existing === null ? [{ path, before: null, after: await this.initialDaily(day), type: 'daily' }] : [];
       await this.store.commit(writes, state => { state.pathTypes[pathKey(path)] = { type: 'daily' }; });
       await this.openPath(path, target);
@@ -964,8 +1029,7 @@ export class EventNoteService {
     return this.serialized(async () => {
       const settings = this.getSettings();
       const path = weeklyNotePath(date, this.app, settings);
-      await this.assertPathType(path, 'weekly');
-      const existing = await this.store.io.read(path);
+      const existing = await this.assertPathType(path, 'weekly');
       const writes: PlannedWrite[] = existing === null ? [{ path, before: null, after: await this.initialWeekly(date), type: 'weekly' }] : [];
       await this.store.commit(writes, state => { state.pathTypes[pathKey(path)] = { type: 'weekly' }; });
       await this.openPath(path, target);
