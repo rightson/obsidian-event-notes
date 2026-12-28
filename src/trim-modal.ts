@@ -128,7 +128,7 @@ export class TrimAudioModal extends Modal {
     for (let number = 2; app.vault.getAbstractFileByPath(beside); number++) beside = `${folder}${file.basename} (trimmed ${number}).${file.extension}`;
     const copy = await app.vault.createBinary(beside, trimmed);
     // Cancelled in the meantime: the original has not been touched yet.
-    if (this.closed) { await app.vault.delete(copy); return; }
+    if (this.closed) { await app.fileManager.trashFile(copy); return; }
     try {
       await app.fileManager.trashFile(file);
       // Not the file manager's rename: links already name the original path.
