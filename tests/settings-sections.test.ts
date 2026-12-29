@@ -4,7 +4,7 @@ import test from 'node:test';
 import { DEFAULT_SETTINGS } from '../src/settings';
 import { emptySourceCache } from '../src/history';
 import {
-  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, ribbonSummary,
+  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, eventStartSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, ribbonSummary,
   readOpenSections, revealOnLookup, sectionHeading, sourceSectionKey, sourceSummary, startsOpen, subscriptionsSummary, withSectionOpen,
 } from '../src/settings-sections';
 import type { CalendarSource, PluginSettings } from '../src/types';
@@ -82,6 +82,11 @@ test('Ribbon icons lists the icons that are shown', () => {
   assert.equal(ribbonSummary(settings({ ribbonMonths: false })).text, 'Calendar, events sidebar');
   assert.equal(ribbonSummary(settings({ ribbonCalendar: false })).text, 'Events sidebar, month calendar');
   assert.equal(ribbonSummary(settings({ ribbonCalendar: false, ribbonAgenda: false, ribbonMonths: false })).text, 'None');
+});
+
+test('When an event starts shows its current choice', () => {
+  assert.equal(eventStartSummary('none').text, 'Nothing');
+  assert.equal(eventStartSummary('record').text, 'Opens the Event Note and records');
 });
 
 test('Events sidebar and Gantt show their current choices', () => {

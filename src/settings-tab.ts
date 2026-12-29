@@ -6,9 +6,10 @@ import { isEventClickAction, isEventPropertiesDefault, isMainDateClickAction, is
 import { dailyNotePath, eventNotePath, weeklyNotePath, folderPath } from './paths';
 import { patchSubscription, subscriptionStatus } from './subscription-settings';
 import { PROBLEM_LABELS, PROBLEM_ORDER } from './note-problems';
+import { isStartAction } from './event-start';
 import { holidayOptions, isCalendarKind, isHolidayShade, type HolidayOptions } from './holidays';
 import {
-  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, ribbonSummary,
+  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, eventStartSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, ribbonSummary,
   readOpenSections, revealOnLookup, sectionHeading, sourceSectionKey, sourceSummary, startsOpen, subscriptionsSummary, withSectionOpen, type SectionSummary,
 } from './settings-sections';
 
@@ -137,6 +138,20 @@ export class CalendarNoteSettingTab extends PluginSettingTab {
         this.dropdown('Clicking an event', 'eventClickAction', [
           ['dialog', 'Show event details'], ['split', 'Open Event Note beside the calendar'], ['tab', 'Open Event Note in a new tab'],
         ], 'In the main calendar. The event details dialog can still open the Event Note either way.'),
+      ] }),
+      this.section('event-start', () => eventStartSummary(this.plugin.startAction), { type: 'group', heading: 'When an event starts', items: [
+        { name: 'At the start time', desc: 'For every timed event in your calendars except holiday calendars. A missing Event Note is created. Obsidian must be open and the computer awake; a start missed by more than 10 minutes is skipped. Applies to this device only. Tell the people in the meeting that you are recording.',
+          render: setting => {
+            setting.addDropdown(select => {
+              select.addOption('none', 'Do nothing').addOption('open', 'Open the Event Note').addOption('record', 'Open the Event Note and record');
+              select.setValue(this.plugin.startAction);
+              select.onChange(value => {
+                if (!isStartAction(value)) return;
+                this.plugin.setStartAction(value);
+                this.syncSections();
+              });
+            });
+          } },
       ] }),
       this.section('ribbon', () => ribbonSummary(settings()), { type: 'group', heading: 'Ribbon icons', items: [
         this.toggle('Main calendar', 'Opens the calendar in a new tab.', 'ribbonCalendar'),

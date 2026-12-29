@@ -14,6 +14,8 @@ export interface RecordingHost {
   /** The events the button of this note can record: its own, or those of its day. */
   events(file: TFile, target: RecordingTarget): Promise<RecordedEvent[]>;
   lookup(event: RecordedEvent): RecordedEvent | null | undefined;
+  /** The user called off a waiting recording. */
+  cancelled(event: RecordedEvent): void;
   /** The “Open as Gantt” button, which the record button sits to the left of. */
   ganttAction(view: MarkdownView): HTMLElement | undefined;
   /** The note's open editor, if any. */
@@ -149,7 +151,7 @@ export class RecordingControls {
   private async act(event: RecordedEvent, notePath: string): Promise<void> {
     const state = this.recorder.stateOf(event.id);
     if (state === 'recording') this.recorder.ask(event.id);
-    else if (state === 'armed') this.recorder.cancel(event.id);
+    else if (state === 'armed') { this.recorder.cancel(event.id); this.host.cancelled(event); }
     else if (!state) await this.recorder.arm(event, notePath);
   }
 

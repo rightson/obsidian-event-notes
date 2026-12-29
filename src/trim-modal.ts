@@ -1,5 +1,5 @@
 import { Modal, Notice, type App, type TFile } from 'obsidian';
-import { audioDuration, formatSeconds, parseSeconds, trimAudio } from './audio-trim';
+import { audioDuration, formatSeconds, parseSeconds, repairAudio, trimAudio } from './audio-trim';
 
 const megabytes = (bytes: number): string => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
@@ -112,30 +112,45 @@ export class TrimAudioModal extends Modal {
     set('end', duration);
   }
 
-  /** The trimmed copy is complete on disk before the original goes. */
   private async save(start: number, end: number): Promise<void> {
     if (!this.audio) return;
-    const { app, file } = this;
+    const { app, file, opened } = this;
     const { path } = file;
-    const { size, mtime } = this.opened;
     const trimmed = await trimAudio(this.audio, file.extension, start, end);
-    if (app.vault.getAbstractFileByPath(path) !== file || file.stat.size !== size || file.stat.mtime !== mtime) {
-      throw new Error(`${path} changed while the window was open, so it was not trimmed. Close this window and open it again.`);
-    }
-    if (this.closed) return;
-    const folder = path.slice(0, path.length - file.name.length);
-    let beside = `${folder}${file.basename} (trimmed).${file.extension}`;
-    for (let number = 2; app.vault.getAbstractFileByPath(beside); number++) beside = `${folder}${file.basename} (trimmed ${number}).${file.extension}`;
-    const copy = await app.vault.createBinary(beside, trimmed);
-    // Cancelled in the meantime: the original has not been touched yet.
-    if (this.closed) { await app.vault.delete(copy); return; }
-    try {
-      await app.fileManager.trashFile(file);
-      // Not the file manager's rename: links already name the original path.
-      await app.vault.rename(copy, path);
-    } catch (error) {
-      throw new Error(`The trimmed audio is in ${copy.path}, but it could not take the place of the original: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    new Notice(`Trimmed ${path} from ${megabytes(size)} to ${megabytes(trimmed.byteLength)}.`);
+    if (!await replaceAudio(app, file, opened, trimmed, 'trimmed', () => this.closed)) return;
+    new Notice(`Trimmed ${path} from ${megabytes(opened.size)} to ${megabytes(trimmed.byteLength)}.`);
   }
+}
+
+/** Give a recording that shows no length and cannot be dragged both, keeping all its audio and the links to it. */
+export async function repairAudioFile(app: App, file: TFile): Promise<void> {
+  const { size, mtime } = file.stat;
+  const { path } = file;
+  const repaired = await repairAudio(new Blob([await app.vault.readBinary(file)]), file.extension);
+  await replaceAudio(app, file, { size, mtime }, repaired, 'repaired');
+  new Notice(`Repaired ${path}. If its player still shows no length, close and reopen the note.`, 8000);
+}
+
+/** The new copy is complete on disk before the original goes. False when cancelled, with the original untouched. */
+async function replaceAudio(app: App, file: TFile, opened: { size: number; mtime: number }, data: ArrayBuffer, done: string,
+  cancelled: () => boolean = () => false): Promise<boolean> {
+  const { path } = file;
+  if (app.vault.getAbstractFileByPath(path) !== file || file.stat.size !== opened.size || file.stat.mtime !== opened.mtime) {
+    throw new Error(`${path} changed in the meantime, so it was not ${done}. Try again.`);
+  }
+  if (cancelled()) return false;
+  const folder = path.slice(0, path.length - file.name.length);
+  let beside = `${folder}${file.basename} (${done}).${file.extension}`;
+  for (let number = 2; app.vault.getAbstractFileByPath(beside); number++) beside = `${folder}${file.basename} (${done} ${number}).${file.extension}`;
+  const copy = await app.vault.createBinary(beside, data);
+  // Cancelled in the meantime: the original has not been touched yet.
+  if (cancelled()) { await app.vault.delete(copy); return false; }
+  try {
+    await app.fileManager.trashFile(file);
+    // Not the file manager's rename: links already name the original path.
+    await app.vault.rename(copy, path);
+  } catch (error) {
+    throw new Error(`The ${done} audio is in ${copy.path}, but it could not take the place of the original: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return true;
 }

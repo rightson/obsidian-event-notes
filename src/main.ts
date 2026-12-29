@@ -2,7 +2,7 @@ import { MarkdownView, Menu, Modal, Notice, Plugin, TFile, TFolder, getLinkpath,
 import moment from 'moment-timezone';
 import { CalendarNoteView, CALENDAR_VIEW_TYPE } from './calendar-view';
 import { AgendaView, AGENDA_VIEW_TYPE, AGENDA_HOVER_SOURCE } from './agenda-view';
-import { dayRange, eventsOnDay, unionRange } from './agenda-layout';
+import { addDays, dayRange, eventsOnDay, unionRange } from './agenda-layout';
 import { MonthsView, MONTHS_VIEW_TYPE } from './months-view';
 import { calendarOpenModeForClick, ensureBelowFileExplorer, leafBelowFileExplorer, openCalendarLeaf, type CalendarOpenMode } from './calendar-open';
 import { EventPropertiesController } from './event-properties';
@@ -14,14 +14,14 @@ import { DEFAULT_SETTINGS, resolveDailySettings } from './settings';
 import { dailyNotesShareFolder, setCoreDailyFormat } from './daily-folder-hint';
 import { DailyFolderWizard } from './daily-folder-wizard';
 import { retargetState, WriteHold, type TrackedEventNote } from './daily-migration';
-import { eventNotePathIn, usesDailyFolder } from './paths';
+import { eventNotePath, eventNotePathIn, usesDailyFolder } from './paths';
 import { normalizeState } from './state';
 import { CalendarStore, RecoveryConflict } from './store';
 import { createObsidianStoreIO, ensureParentFolder } from './vault-adapter';
 import { migrateLegacyData } from './migrate';
 import { EventNoteService, type ChooseNote } from './events';
 import { SubscriptionService, type RefreshOptions } from './subscriptions';
-import type { OpenNotice } from './open-notice';
+import { OpenNotice } from './open-notice';
 import { RefreshNotice } from './refresh-notice';
 import { ImportProblemsModal } from './import-problems-modal';
 import { importReports, type CalendarImportReport } from './import-problems';
@@ -41,10 +41,16 @@ import { ensureBlockId } from './annotation';
 import type { TaskEvent } from './tasks';
 import { RecordingControls, type RecordingTarget } from './recording-controls';
 import type { RecordedEvent } from './meeting-recorder';
+import { checkMicrophone } from './audio-capture';
+import { EventStarter, type StartAction } from './event-start';
+import { holidayOptions } from './holidays';
 import { canTrim } from './audio-trim';
-import { TrimAudioModal } from './trim-modal';
+import { TrimAudioModal, repairAudioFile } from './trim-modal';
 import { dailyDateOf } from './daily-migration';
 import { parseEventNote } from './notes';
+
+// Per device: with synced settings, every computer would open and record the same meeting.
+const EVENT_START_KEY = 'event-notes-event-start';
 
 export default class CalendarNotePlugin extends Plugin {
   store!: CalendarStore;
@@ -83,6 +89,7 @@ export default class CalendarNotePlugin extends Plugin {
   private ganttActionViews = new WeakMap<MarkdownView, HTMLElement>();
   private ganttActions = new Set<HTMLElement>();
   private recording?: RecordingControls;
+  private starter!: EventStarter<CalendarEvent>;
   private scanned = false;
   /** The first scan is over, so waiting recordings know their events' current times. */
   private recordingReady = false;
@@ -152,6 +159,8 @@ export default class CalendarNotePlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
       if (file instanceof TFile && canTrim(file.extension)) {
         menu.addItem(item => item.setTitle('Trim audio…').setIcon('scissors').onClick(() => { this.trimAudio(file); }));
+        // Recordings from earlier versions are WebM files without a length.
+        if (file.extension.toLowerCase() === 'webm') menu.addItem(item => item.setTitle('Repair audio length').setIcon('wrench').onClick(() => { this.repairAudio(file); }));
       }
       if (!(file instanceof TFile) || file.extension !== 'md') return;
       menu.addItem(item => item.setTitle('Open as Gantt').setIcon(ganttIcon()).onClick(() => void this.openGantt(file)));
@@ -557,12 +566,27 @@ export default class CalendarNotePlugin extends Plugin {
         return events;
       },
       lookup: event => this.recordedEvent(event),
+      cancelled: event => { this.starter.decline(event); },
       ganttAction: view => this.ganttActionViews.get(view),
       editorFor: path => this.projectWriter.editorFor(path),
       format: (time, format) => dateAt(new Date(time), zone()).format(format),
       statusBar: this.addStatusBarItem(),
     });
-    this.registerInterval(window.setInterval(() => { if (this.recordingReady) recording.tick(); }, 1000));
+    this.starter = new EventStarter<CalendarEvent>({
+      now: () => Date.now(),
+      load: () => this.app.loadLocalStorage(EVENT_START_KEY) as unknown,
+      save: state => { this.app.saveLocalStorage(EVENT_START_KEY, state); },
+      events: () => {
+        const holidays = new Set(this.store.state.settings.sources.filter(source => holidayOptions(source).kind === 'holidays').map(source => source.id));
+        return this.events.filter(event => !holidays.has(event.sourceId));
+      },
+      start: (event, record) => { void this.startEvent(event, record); },
+    });
+    this.registerInterval(window.setInterval(() => {
+      if (!this.recordingReady) return;
+      this.tickEventStart();
+      recording.tick();
+    }, 1000));
     this.registerEvent(workspace.on('file-open', () => { this.addTitleActions(); }));
     this.registerEvent(metadataCache.on('changed', () => { this.addTitleActions(); }));
     this.registerEvent(vault.on('rename', (file, oldPath) => { recording.recorder.renamed(oldPath, file.path); this.addTitleActions(); }));
@@ -595,14 +619,73 @@ export default class CalendarNotePlugin extends Plugin {
     return undefined;
   }
 
+  get startAction(): StartAction { return this.starter.action; }
+
+  setStartAction(action: StartAction): void {
+    this.starter.setAction(action);
+    // Asking for the microphone now shows a missing permission before the first meeting, not at its start.
+    if (action === 'record') checkMicrophone().catch(error => { new Notice(error instanceof Error ? error.message : String(error)); });
+  }
+
+  private tickEventStart(): void {
+    if (this.starter.action === 'none') { this.releaseVisibleRange(this.starter); return; }
+    // Starts wait while notes cannot be written; they are acted on afterwards if that is soon enough.
+    if (this.disposed || !this.ready || this.store.recoveryConflict || this.writeHold.active) return;
+    // Feeds hold only the days shown, and no calendar may be open. Tomorrow is there for events at midnight.
+    const { timeZone } = this.store.state.settings;
+    const today = this.today();
+    const range = dayRange(today, addDays(today, 1, timeZone), timeZone);
+    const loaded = this.ranges.get(this.starter);
+    if (loaded?.start !== range.start || loaded.end !== range.end) void this.loadFeeds(this.starter, range);
+    this.starter.tick();
+  }
+
+  /** Open the note of an event that has just started, creating it if needed, and record. */
+  private async startEvent(event: CalendarEvent, record: boolean): Promise<void> {
+    let path = '';
+    let waiting = record;
+    // Once only: a recording stopped while the Daily Note is still being linked must not start again.
+    const recordInto = (notePath: string) => {
+      if (!waiting) return;
+      this.recording?.recorder.begun(event, notePath);
+      waiting = false;
+    };
+    const progress = new OpenNotice();
+    this.openingNotes.set(event.id, progress);
+    try {
+      // Without a chooser, an event with several possible notes fails here instead of waiting for someone to pick one.
+      const opened = await this.notes.openEvent(event, undefined, () => this.markdownLeaf(path) ?? this.app.workspace.getLeaf('tab'), (step, detail) => {
+        progress.step(step, detail);
+        if (step !== 'open' || !detail?.path) return;
+        path = detail.path;
+        // The note exists now. Linking it from the Daily Note can be slow, and the meeting has begun.
+        recordInto(path);
+      });
+      recordInto(opened);
+      progress.finish();
+    } catch (error) {
+      progress.fail(error);
+      // The meeting is not lost with its note: the audio is saved, and the recorder says when it cannot be linked.
+      try { recordInto(path || (this.store.state.noteLinks[event.id]?.eventPath ?? eventNotePath(event, this.notes.sourceName(event), this.app, this.store.state.settings))); }
+      catch (reason) { new Notice(`“${event.title}” is not being recorded: ${reason instanceof Error ? reason.message : String(reason)}`); }
+    } finally { if (this.openingNotes.get(event.id) === progress) this.openingNotes.delete(event.id); }
+  }
+
+  /** The tab that already shows the note, also one Obsidian has not loaded yet. */
+  private markdownLeaf(path: string): WorkspaceLeaf | undefined {
+    return this.app.workspace.getLeavesOfType('markdown').find(leaf => leaf.getViewState().state?.file === path);
+  }
+
   /** Expand the feeds over `day` from what is cached; the network refresh follows in the background. */
   private async loadRecordingDay(day: string): Promise<void> {
-    const { sources, timeZone } = this.store.state.settings;
-    if (!this.recording || !sources.some(source => source.enabled && source.url.trim())) return;
+    if (this.recording) await this.loadFeeds(this.recording, dayRange(day, day, this.store.state.settings.timeZone));
+  }
+
+  private async loadFeeds(owner: object, range: CalendarRange): Promise<void> {
+    if (!this.store.state.settings.sources.some(source => source.enabled && source.url.trim())) return;
     if (!this.ready || this.store.recoveryConflict || this.writeHold.active) return;
-    const range = dayRange(day, day, timeZone);
     if (Date.parse(range.end) <= Date.now()) return;
-    this.ranges.set(this.recording, range);
+    this.ranges.set(owner, range);
     const next = unionRange(this.ranges.values()) ?? range;
     const changed = this.range?.start !== next.start || this.range.end !== next.end;
     this.range = next;
@@ -649,6 +732,11 @@ export default class CalendarNotePlugin extends Plugin {
   private trimAudio(file: TFile): void {
     if (this.recording?.recorder.isWriting(file.path)) { new Notice('Stop this recording before trimming it.'); return; }
     new TrimAudioModal(this.app, file).open();
+  }
+
+  private repairAudio(file: TFile): void {
+    if (this.recording?.recorder.isWriting(file.path)) { new Notice('Stop this recording before repairing it.'); return; }
+    repairAudioFile(this.app, file).catch(error => { new Notice(error instanceof Error ? error.message : 'The audio could not be repaired.', 0); });
   }
 
   /** A title bar button on every Markdown view. */

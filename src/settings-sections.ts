@@ -1,3 +1,4 @@
+import type { StartAction } from './event-start';
 import type { SourceCache } from './history';
 import { holidayOptions } from './holidays';
 import type { CalendarSource, PluginSettings } from './types';
@@ -84,6 +85,10 @@ export function clickingSummary(settings: PluginSettings): SectionSummary {
   const event = { dialog: 'details', split: 'note beside', tab: 'note in new tab' }[settings.eventClickAction];
   const slot = { auto: 'by view', event: 'new event', split: 'Daily Note beside', tab: 'Daily Note in new tab', none: 'nothing' }[settings.mainDateClickAction];
   return calm(`Event: ${event} · Empty slot: ${slot}`);
+}
+
+export function eventStartSummary(action: StartAction): SectionSummary {
+  return calm({ none: 'Nothing', open: 'Opens the Event Note', record: 'Opens the Event Note and records' }[action]);
 }
 
 export function ribbonSummary(settings: PluginSettings): SectionSummary {
