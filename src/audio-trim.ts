@@ -68,6 +68,9 @@ export function trimAudio(audio: Blob, extension: string, start: number, end: nu
   });
 }
 
+/** A live WebM recording states neither its length nor where to seek; copying all its audio into a new file adds both. */
+export const repairAudio = (audio: Blob, extension: string): Promise<ArrayBuffer> => trimAudio(audio, extension, 0, Infinity);
+
 /** `75` as `1:15.0`, and `3675` as `1:01:15.0`. */
 export function formatSeconds(value: number): string {
   const tenths = Math.max(0, Math.round(value * 10));

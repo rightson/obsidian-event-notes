@@ -45,7 +45,7 @@ import { checkMicrophone } from './audio-capture';
 import { EventStarter, type StartAction } from './event-start';
 import { holidayOptions } from './holidays';
 import { canTrim } from './audio-trim';
-import { TrimAudioModal } from './trim-modal';
+import { TrimAudioModal, repairAudioFile } from './trim-modal';
 import { dailyDateOf } from './daily-migration';
 import { parseEventNote } from './notes';
 
@@ -159,6 +159,8 @@ export default class CalendarNotePlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
       if (file instanceof TFile && canTrim(file.extension)) {
         menu.addItem(item => item.setTitle('Trim audio…').setIcon('scissors').onClick(() => { this.trimAudio(file); }));
+        // Recordings from earlier versions are WebM files without a length.
+        if (file.extension.toLowerCase() === 'webm') menu.addItem(item => item.setTitle('Repair audio length').setIcon('wrench').onClick(() => { this.repairAudio(file); }));
       }
       if (!(file instanceof TFile) || file.extension !== 'md') return;
       menu.addItem(item => item.setTitle('Open as Gantt').setIcon(ganttIcon()).onClick(() => void this.openGantt(file)));
@@ -730,6 +732,11 @@ export default class CalendarNotePlugin extends Plugin {
   private trimAudio(file: TFile): void {
     if (this.recording?.recorder.isWriting(file.path)) { new Notice('Stop this recording before trimming it.'); return; }
     new TrimAudioModal(this.app, file).open();
+  }
+
+  private repairAudio(file: TFile): void {
+    if (this.recording?.recorder.isWriting(file.path)) { new Notice('Stop this recording before repairing it.'); return; }
+    repairAudioFile(this.app, file).catch(error => { new Notice(error instanceof Error ? error.message : 'The audio could not be repaired.', 0); });
   }
 
   /** A title bar button on every Markdown view. */

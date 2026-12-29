@@ -45,6 +45,10 @@ Obsidian must be open and the computer awake. If they come back within 10 minute
 
 The choice applies to this device only and is not synced, so two computers do not record the same meeting.
 
+### Repair an older recording
+
+Recordings from version 0.4.0 are WebM files that do not state their length, so the player shows no total time and dragging does not work. Right-click the recording in the note or the file explorer and choose **Repair audio length**. All the audio is kept without encoding it again, links keep working, and the original is deleted the way Obsidian's **Deleted files** setting says. New recordings are M4A and do not need this.
+
 ### Trim a recording
 
 Right-click an audio file in a note or in the file explorer and choose **Trim audio…**. Set **Keep from** and **Keep until** with the sliders, by typing a time such as `1:05:00`, or from the player's position; **Play part to keep** lets you check it. **Trim** replaces the file with that part, so links keep working, and deletes the original the way Obsidian's **Deleted files** setting says. The audio is not encoded again, so quality does not change. This works with webm, m4a, mp3, wav, ogg, opus, and aac files with one audio track.

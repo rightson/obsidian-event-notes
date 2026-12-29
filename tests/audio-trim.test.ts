@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { audioDuration, canTrim, formatSeconds, parseSeconds, trimAudio } from '../src/audio-trim';
+import { audioDuration, canTrim, formatSeconds, parseSeconds, repairAudio, trimAudio } from '../src/audio-trim';
 
 /** Mono 16-bit WAV whose samples hold the second they belong to. */
 function wav(seconds: number, rate = 8000): Blob {
@@ -36,4 +36,8 @@ test('trimming refuses an empty part, an unknown format, and a file without audi
 test('times are written and read as h:mm:ss', () => {
   assert.deepEqual([75, 3675.25, 59.97].map(formatSeconds), ['1:15.0', '1:01:15.3', '1:00.0']);
   assert.deepEqual(['90', '1:30', '1:01:30.5', '1:75', 'x', ''].map(parseSeconds), [90, 90, 3690.5, undefined, undefined, undefined]);
+});
+
+test('repairing keeps all the audio', async () => {
+  assert.ok(Math.abs(await audioDuration(new Blob([await repairAudio(wav(12), 'wav')])) - 12) < 0.01);
 });
