@@ -12,7 +12,7 @@ A calendar and Gantt chart for Obsidian that keep your events and project tasks 
 - **Calendar subscriptions.** Add read-only HTTPS or `webcal://` feeds next to your local events. Holiday calendars shade their days.
 - **Finds and fixes note problems.** When a copied note duplicates an `event_id`, **Review Event Note problems** shows the copies side by side, highlights the differences, recommends which to keep, and applies the fix you choose. Notes with broken properties can be restored to their last valid version.
 - **Projects as Gantt charts.** Open a note's outline as a WBS table or a Gantt chart. Dates, progress, and assignees live in brackets at the end of each line, such as `(30%, 11/1-11/6, @小王)` or `@[[小王]]` / `[[@小王]]` for a linked person, and dated tasks appear in the calendar. See [Projects and Gantt](docs/manuals/USER-GUIDE.md#projects-and-gantt).
-- **Meeting recordings.** A button on Event Notes and Daily Notes records the microphone for the length of an event, asks near the end whether to stop, and stops by itself if nobody answers. Right-click a recording to trim it. See [Record a meeting](docs/manuals/USER-GUIDE.md#record-a-meeting).
+- **Meeting recordings.** A button on Event Notes and Daily Notes records the microphone for the length of an event, asks near the end whether to stop, and stops by itself if nobody answers. Optionally, each event's note opens and recording starts by itself at the start time. Right-click a recording to trim it. See [Record a meeting](docs/manuals/USER-GUIDE.md#record-a-meeting).
 - **Local and private.** No account or telemetry. The only network requests fetch the feeds you add. See [privacy and compatibility](docs/manuals/USER-GUIDE.md#privacy-and-compatibility).
 
 | Event details | Event Note problems |
@@ -62,7 +62,7 @@ Where things live:
 | Subscriptions and holiday calendars | `src/ical*.ts`, `src/subscription*.ts`, `src/sync.ts`, `src/holidays.ts` |
 | Event Note problems | `src/note-problems.ts`, `src/problems-modal.ts` |
 | Gantt view and Project Notes | `src/gantt-view.ts`, `src/annotation.ts`, `src/tasks.ts`, `src/task-hints.ts`, `src/project-*.ts` |
-| Meeting recording and audio trimming | `src/meeting-recorder.ts`, `src/recording-controls.ts`, `src/audio-*.ts`, `src/trim-modal.ts` |
+| Meeting recording and audio trimming | `src/meeting-recorder.ts`, `src/event-start.ts`, `src/recording-controls.ts`, `src/audio-*.ts`, `src/trim-modal.ts` |
 | Saved state and crash recovery | `src/store.ts`, `src/state.ts`, `src/vault-adapter.ts` |
 | Shared types and date/week helpers | `src/types.ts`, `src/date.ts` |
 | Tests (Node test runner) | `tests/*.test.ts` |

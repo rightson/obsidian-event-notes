@@ -23,13 +23,27 @@ Opening an event that has no Event Note yet creates one and shows it right away;
 Event Notes and Daily Notes have a microphone button in the title bar, to the left of **Open as Gantt**. It records the microphone for the time of one event:
 
 - On an **Event Note** it records that event. On a **Daily Note** it records the day's event that has not ended yet, or lets you pick when there are several.
-- Before the event starts, a click sets the recording to start with it; click again to call it off. During the event, a click starts recording at once. All-day events have no times to record between. Nothing is recorded unless you click the button for that event.
+- Before the event starts, a click sets the recording to start with it; click again to call it off. During the event, a click starts recording at once. All-day events have no times to record between. Nothing is recorded unless you click the button for that event or turn on [automatic recording](#open-and-record-when-an-event-starts).
 - Two minutes before the end, a notice (and a system notification when Obsidian is in the background) asks whether to stop: **Stop now**, **Stop at** the end, or **Record until** 15 minutes later, after which it asks again. Without an answer, recording stops 10 minutes after the end.
 - While recording, the button turns red and the status bar shows the elapsed time. Click either to stop early.
 
 If the event is rescheduled in the calendar, a waiting recording follows it. Deleting or cancelling the event calls the recording off. Obsidian must be open and the computer awake for a recording to start. If Obsidian opens during the event, recording starts then.
 
 The audio is saved where Obsidian keeps attachments (**Settings → Files and links**), at about 21 MB per hour, and embedded at the end of the note where you pressed the button. It is written to disk every 10 seconds, so a crash loses little. Only the microphone is recorded: with headphones on, the other side of an online call is not. Tell the people in the meeting that you are recording.
+
+### Open and record when an event starts
+
+**Settings → Event Notes → When an event starts** chooses what happens by itself at the start time of every timed event, local or subscribed:
+
+- **Do nothing** (the default).
+- **Open the Event Note** in a new tab, creating it if needed. A note that is already open comes to the front instead.
+- **Open the Event Note and record**. The recording asks near the end and stops like one you started yourself.
+
+The new tab takes the focus, even while you are typing in another note. All-day events and holiday calendars are left out. Each start is acted on once, so a recording you stop does not start again; an event moved to another time counts as a new start. To keep one event from being recorded, click its record button before it starts to set the recording, then click again to call it off; its note still opens. Events that overlap are recorded separately at the same time.
+
+Obsidian must be open and the computer awake. If they come back within 10 minutes of the start, the note opens and recording starts then; later than that, use the record button. Choosing an action does not affect events already under way. If the microphone does not open, it is tried again every 30 seconds until the event ends.
+
+The choice applies to this device only and is not synced, so two computers do not record the same meeting.
 
 ### Trim a recording
 
@@ -236,6 +250,6 @@ No account or telemetry is required. The plugin makes read-only HTTPS requests o
 
 The plugin lists the files in your Vault and reads its Markdown notes to find Event Notes and Projects, suggest notes to link, and plan Daily Note moves. File names and note contents are not sent anywhere. The plugin writes text to the clipboard only when you press a copy button, and never reads the clipboard.
 
-The microphone is used only for events you chose to record with the record button, plus a brief check when you set a recording in advance. Audio is saved in your Vault and is not sent anywhere. Which recordings are waiting is kept on this device and is not synced.
+The microphone is used only for events you chose to record with the record button, or for every timed event if you chose **Open the Event Note and record** under **When an event starts**, plus a brief check when you set either up. Audio is saved in your Vault and is not sent anywhere. Which recordings are waiting is kept on this device and is not synced.
 
 Event Note Properties behavior depends on Obsidian's native editor DOM and is feature-detected; if the property panel is unavailable or hidden, the plugin leaves it alone. Daily and Weekly Note provider settings are detected through internal Obsidian/plugin state because there is no public provider API, so provider updates may require compatibility changes.

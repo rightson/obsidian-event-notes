@@ -141,6 +141,17 @@ export class MeetingRecorder {
     this.host.notify(`“${event.title}” will be recorded from ${this.host.formatTime(Date.parse(event.start))}. Keep Obsidian open.`);
   }
 
+  /**
+   * Record `event`, which has started, without a click. Nobody may be there to
+   * try again, so a microphone that fails is retried until the event ends.
+   */
+  begun(event: RecordedEvent, notePath: string): void {
+    if (this.disposed || this.sessions.has(event.id)) return;
+    this.sessions.set(event.id, { event: snapshot(event), notePath, state: 'armed' });
+    this.changed();
+    this.tick();
+  }
+
   /** Call off a recording that has not started. */
   cancel(eventId: string): void {
     const session = this.sessions.get(eventId);

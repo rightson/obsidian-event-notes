@@ -205,3 +205,17 @@ test('a restart keeps waiting recordings and links the audio of one that was cut
   assert.deepEqual(h.log.slice(1), ['start local|a', 'stop local|a', 'link Moved.md local|a.webm']);
   assert.deepEqual(readSavedRecordings([null, {}, { event: { id: 'x', title: 'x', start: 'no', end: 'no' }, notePath: 'x' }]), []);
 });
+
+test('an event that began by itself records at once, and retries a microphone that fails', async () => {
+  const h = harness('09:00');
+  h.microphone = false;
+  h.recorder.begun(meeting(), 'Note.md'); await settle();
+  h.recorder.begun(meeting(), 'Other.md');
+  assert.equal(h.recorder.stateOf('local|a'), 'armed');
+  assert.match(h.notices.at(-1) ?? '', /No microphone Trying again/);
+  h.microphone = true;
+  await h.go('09:01');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  h.recorder.ask('local|a'); h.answer?.('stop'); await settle();
+  assert.deepEqual(h.log, done);
+});
