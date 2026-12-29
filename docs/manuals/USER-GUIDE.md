@@ -24,8 +24,8 @@ Event Notes and Daily Notes have a microphone button in the title bar, to the le
 
 - On an **Event Note** it records that event. On a **Daily Note** it records the day's event that has not ended yet, or lets you pick when there are several.
 - Before the event starts, a click sets the recording to start with it; click again to call it off. During the event, a click starts recording at once. All-day events have no times to record between. Nothing is recorded unless you click the button for that event.
-- Two minutes before the end, a notice (and a system notification when Obsidian is in the background) asks whether to stop: **Stop now**, **Stop at** the end, or **Record until** 15 minutes later, after which it asks again. Without an answer, recording stops 10 minutes after the end. [You can change this](#choose-how-a-recording-stops).
-- While recording, the button turns red and the status bar shows the elapsed time. Click either to stop early.
+- Recording stops when the event ends. [Settings](#choose-how-a-recording-stops) can make it ask first, stop some minutes later, or go on until you stop it.
+- While recording, the button turns red and the status bar shows the elapsed time. Click either to stop now or to choose a later time: 5, 15, 30, or 60 minutes past the time it would stop. Click again to add more, or to go back to the event's own end while that is still ahead. This works with every setting.
 
 If the event is rescheduled in the calendar, a waiting recording follows it. Deleting or cancelling the event calls the recording off. Obsidian must be open and the computer awake for a recording to start. If Obsidian opens during the event, recording starts then.
 
@@ -37,12 +37,14 @@ The audio is saved where Obsidian keeps attachments (**Settings → Files and li
 
 | Choice | Asks before the end | Stops by itself |
 | --- | --- | --- |
-| **Ask, and stop if nobody answers** (default) | Yes | After the minutes you set |
+| **Stop without asking** (default) | No | After the minutes you set |
+| **Ask, and stop if nobody answers** | Yes | After the minutes you set |
 | **Ask, and stop only when I confirm** | Yes | No |
-| **Stop without asking** | No | After the minutes you set |
 | **Do nothing; I stop it myself** | No | No |
 
-**Stop this many minutes after the end** is 10 unless you change it; 0 stops right at the end. A change also applies to a recording already running. With the choices that never stop by themselves, the microphone stays on until you click the red button or the status bar, so the next meeting may end up in the same file. You can split it afterwards.
+The question comes two minutes before the end, as a notice, and as a system notification when Obsidian is in the background. It lets you stop now, stop at the end, or record longer, after which it asks again.
+
+**Stop this many minutes after the end** is 0 unless you change it, which stops right at the end. A change also applies to a recording already running; if its new stop time has already passed, a notice asks first and shows when it will stop. With the choices that never stop by themselves, the microphone stays on until you click the red button or the status bar, so the next meeting may end up in the same file. You can split it afterwards.
 
 ### Trim a recording
 

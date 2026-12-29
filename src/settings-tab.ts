@@ -159,11 +159,11 @@ export class CalendarNoteSettingTab extends PluginSettingTab {
       ] }),
       this.section('recording', () => recordingSummary(settings()), { type: 'group', heading: 'Recording', items: [
         this.dropdown('When the event ends', 'recordingStop', [
+          ['auto', 'Stop without asking'],
           ['ask', 'Ask, and stop if nobody answers'],
           ['confirm', 'Ask, and stop only when I confirm'],
-          ['auto', 'Stop without asking'],
           ['never', 'Do nothing; I stop it myself'],
-        ], 'The question appears two minutes before the end. If a recording waits for you to stop it, the microphone stays on until you do. A change also applies to a recording already running.'),
+        ], 'While recording, click the red button or the status bar to change when that recording stops. The question appears two minutes before the end. If a recording waits for you to stop it, the microphone stays on until you do. A change also applies to a recording already running.'),
         { ...this.number('Stop this many minutes after the end', 'recordingStopMinutes', 0),
           desc: '0 stops right at the end.',
           visible: () => ['ask', 'auto'].includes(settings().recordingStop) },

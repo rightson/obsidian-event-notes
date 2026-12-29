@@ -78,8 +78,8 @@ test('Month calendar shows the minimum months and whether it opens at startup', 
 });
 
 test('Recording shows how a recording ends', () => {
-  assert.equal(recordingSummary(settings()).text, 'Asks near the end · stops 10 minutes after the end without an answer');
-  assert.equal(recordingSummary(settings({ recordingStop: 'auto', recordingStopMinutes: 0 })).text, 'Stops at the end without asking');
+  assert.equal(recordingSummary(settings()).text, 'Stops at the end without asking');
+  assert.equal(recordingSummary(settings({ recordingStop: 'ask', recordingStopMinutes: 10 })).text, 'Asks near the end · stops 10 minutes after the end without an answer');
   assert.equal(recordingSummary(settings({ recordingStop: 'never' })).text, 'Records until you stop it');
 });
 

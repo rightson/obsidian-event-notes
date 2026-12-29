@@ -2,8 +2,8 @@ import type { CalendarEvent, RecordingStopMode } from './types';
 
 /** How long before the end the question whether to stop appears. */
 export const ASK_BEFORE_MS = 2 * 60_000;
-/** What one “keep recording” answer adds. */
-export const EXTEND_MS = 15 * 60_000;
+/** How much longer a recording can be made to go on, in one answer. */
+export const EXTEND_MS = [5, 15, 30, 60].map(minutes => minutes * 60_000);
 /** How long to wait before trying again to open a microphone that failed at the start. */
 export const RETRY_MS = 30_000;
 
@@ -25,14 +25,19 @@ export interface Question {
   title: string;
   /** When the event, with any extension, ends. */
   end: number;
-  /** The end that “keep recording” would set; without one, recording goes on until someone stops it. */
-  extended?: number;
+  /** Ends still ahead at which it can be told to stop, other than the one it stops at anyway. */
+  ends: number[];
+  /** Later ends to choose from. */
+  later: number[];
+  /** Whether it can go on until someone stops it. */
+  keep: boolean;
   /** When recording stops without an answer, if it does. */
   stopsAt?: number;
 }
 /** How a recording ends, read on every tick so that a change applies to one already running. */
 export interface StopRule { mode: RecordingStopMode; afterMinutes: number }
-export type Answer = 'stop' | 'at-end' | 'extend';
+/** `until` records on to that time, and then follows the stop rule; `stopAt` stops there. */
+export type Answer = 'stop' | 'keep' | { stopAt: number } | { until: number };
 
 export interface RecorderHost {
   now(): number;
@@ -61,13 +66,17 @@ interface Session {
   state: RecordingState;
   capture?: Capture;
   startedAt?: number;
-  /** End set by “keep recording”. */
+  /** End set by an answer, later than the event's. */
   until?: number;
   /** The end the question was asked for; a new end asks again. */
   askedFor?: number;
   /** The end at which the user chose to stop. */
   stopAt?: number;
   hideQuestion?: () => void;
+  /** The end and stop rule the question on screen was made for. */
+  shownFor?: string;
+  /** The stop rule at the last tick. */
+  rule?: string;
   /** The start or save under way. */
   work?: Promise<void>;
   /** Why an automatic start failed, and when to try again. */
@@ -159,19 +168,29 @@ export class MeetingRecorder {
     const end = this.endOf(session);
     const { mode } = this.host.stopRule();
     const stopsAt = session.stopAt === end ? end : this.stopsAt(end);
-    // Without a question to follow, the end that is moved is the time it would stop.
-    const extended = mode === 'never' ? undefined : Math.max(mode === 'auto' ? stopsAt ?? end : end, this.host.now()) + EXTEND_MS;
+    const now = this.host.now();
+    const from = Math.max(stopsAt ?? end, now);
+    const later = EXTEND_MS.map(length => from + length);
+    // An extension can be taken back while the event's own end is still ahead.
+    const ends = [...new Set([Date.parse(session.event.end), end])].filter(time => time > now && time !== stopsAt);
     session.hideQuestion?.();
-    session.hideQuestion = this.host.ask({ title: session.event.title, end, extended, stopsAt }, answer => {
+    session.shownFor = `${end} ${this.ruleKey()}`;
+    session.hideQuestion = this.host.ask({ title: session.event.title, end, ends, later, keep: mode === 'never', stopsAt }, answer => {
       if (session.state !== 'recording') return;
       session.hideQuestion?.();
       session.hideQuestion = undefined;
       if (answer === 'stop') { void this.finish(session); return; }
-      if (answer === 'at-end') session.stopAt = session.askedFor = end;
+      if (answer === 'keep') session.stopAt = undefined;
       else {
-        if (extended !== undefined) session.until = extended;
-        // Nothing asks again at the new end, so it is when the recording stops.
-        session.stopAt = mode === 'auto' ? extended : undefined;
+        const time = 'stopAt' in answer ? answer.stopAt : answer.until;
+        session.until = time;
+        // Without a question to follow, the new end is when the recording stops.
+        const stops = 'stopAt' in answer || mode === 'auto' || mode === 'never';
+        session.stopAt = stops ? time : undefined;
+        if (stops) {
+          session.askedFor = time;
+          this.host.notify(`Recording “${session.event.title}” until ${this.host.formatTime(time)}.`);
+        }
       }
       this.tick();
     });
@@ -220,7 +239,16 @@ export class MeetingRecorder {
     const current = this.host.lookup(session.event);
     // An event moved to another time no longer says when this meeting ends, and an end already past would stop it unasked.
     if (current && !current.allDay && Date.parse(current.start) <= now && Date.parse(current.end) > now) session.event = snapshot(current);
-    const end = this.endOf(session);
+    const rule = this.ruleKey();
+    const changed = session.rule !== undefined && session.rule !== rule;
+    session.rule = rule;
+    let end = this.endOf(session);
+    if (changed && session.stopAt !== end && now >= (this.stopsAt(end) ?? Infinity)) {
+      // The new rule's time passed before it was chosen, so nobody has been told that recording stops.
+      end = session.until = now + ASK_BEFORE_MS;
+      session.askedFor = end;
+      this.ask(session.event.id);
+    } else if (session.hideQuestion && session.shownFor !== `${end} ${rule}`) this.ask(session.event.id);
     const { mode } = this.host.stopRule();
     const asks = mode === 'ask' || mode === 'confirm';
     if (now >= end && session.stopAt === end) void this.finish(session);
@@ -229,6 +257,11 @@ export class MeetingRecorder {
       session.askedFor = end;
       this.ask(session.event.id);
     }
+  }
+
+  private ruleKey(): string {
+    const { mode, afterMinutes } = this.host.stopRule();
+    return `${mode} ${afterMinutes}`;
   }
 
   /** When a recording whose event ends at `end` stops with nobody there. */

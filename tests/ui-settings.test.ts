@@ -59,10 +59,10 @@ test('the events sidebar keeps the time of day by default', async () => {
   assert.equal(normalizePluginSettings({ agendaKeepTime: 'no' }).agendaKeepTime, true);
 });
 
-test('recordings ask and stop ten minutes after the end unless set otherwise', async () => {
+test('recordings stop at the end without asking unless set otherwise', async () => {
   const { normalizePluginSettings } = await import('../src/settings');
   const read = (raw: unknown) => { const { recordingStop, recordingStopMinutes } = normalizePluginSettings(raw); return [recordingStop, recordingStopMinutes]; };
-  assert.deepEqual(read({}), ['ask', 10]);
-  assert.deepEqual(read({ recordingStop: 'never', recordingStopMinutes: 0 }), ['never', 0]);
-  for (const bad of [-1, 721, 1.5, '5', null]) assert.deepEqual(read({ recordingStop: 'later', recordingStopMinutes: bad }), ['ask', 10]);
+  assert.deepEqual(read({}), ['auto', 0]);
+  assert.deepEqual(read({ recordingStop: 'never', recordingStopMinutes: 5 }), ['never', 5]);
+  for (const bad of [-1, 721, 1.5, '5', null]) assert.deepEqual(read({ recordingStop: 'later', recordingStopMinutes: bad }), ['auto', 0]);
 });
