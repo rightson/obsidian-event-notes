@@ -29,7 +29,7 @@ Event Notes and Daily Notes have a microphone button in the title bar, to the le
 
 If the event is rescheduled in the calendar, a waiting recording follows it. Deleting or cancelling the event calls the recording off. Obsidian must be open and the computer awake for a recording to start. If Obsidian opens during the event, recording starts then.
 
-The audio is saved where Obsidian keeps attachments (**Settings → Files and links**), at about 21 MB per hour, and embedded at the end of the note where you pressed the button. It is written to disk every 10 seconds, so a crash loses little. Only the microphone is recorded: with headphones on, the other side of an online call is not. Tell the people in the meeting that you are recording.
+The audio is saved as an M4A file where Obsidian keeps attachments (**Settings → Files and links**), at about 43 MB per hour (AAC; about 21 MB on Linux, where it is Opus), and embedded at the end of the note where you pressed the button. It is written to disk every 10 seconds, so a crash loses little. Only the microphone is recorded: with headphones on, the other side of an online call is not. Tell the people in the meeting that you are recording.
 
 ### Open and record when an event starts
 
