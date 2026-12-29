@@ -2,13 +2,13 @@ import { Notice, PluginSettingTab, setIcon, type App, type Setting, type Setting
 import moment from 'moment-timezone';
 import type CalendarNotePlugin from './main';
 import type { CalendarSource, PluginSettings } from './types';
-import { isEventClickAction, isEventPropertiesDefault, isMainDateClickAction, isMiniDateClickAction, isMonthsMinimum, MONTHS_MINIMUM_MAX, resolveDailySettings, resolveWeeklySettings } from './settings';
+import { isEventClickAction, isEventPropertiesDefault, isMainDateClickAction, isMiniDateClickAction, isMonthsMinimum, isRecordingStopMinutes, isRecordingStopMode, MONTHS_MINIMUM_MAX, RECORDING_STOP_MINUTES_MAX, resolveDailySettings, resolveWeeklySettings } from './settings';
 import { dailyNotePath, eventNotePath, weeklyNotePath, folderPath } from './paths';
 import { patchSubscription, subscriptionStatus } from './subscription-settings';
 import { PROBLEM_LABELS, PROBLEM_ORDER } from './note-problems';
 import { holidayOptions, isCalendarKind, isHolidayShade, type HolidayOptions } from './holidays';
 import {
-  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, ribbonSummary,
+  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, recordingSummary, ribbonSummary,
   readOpenSections, revealOnLookup, sectionHeading, sourceSectionKey, sourceSummary, startsOpen, subscriptionsSummary, withSectionOpen, type SectionSummary,
 } from './settings-sections';
 
@@ -37,6 +37,8 @@ export function validatePluginSettings(app: App, settings: PluginSettings): { ev
   if (!isMiniDateClickAction(settings.miniDateClickAction)) throw new Error('Choose a valid mini calendar click action.');
   if (!isMainDateClickAction(settings.mainDateClickAction)) throw new Error('Choose a valid main calendar click action.');
   if (!isMonthsMinimum(settings.monthsMinimum)) throw new Error(`Show at least 1–${MONTHS_MINIMUM_MAX} months.`);
+  if (!isRecordingStopMode(settings.recordingStop)) throw new Error('Choose how a recording stops.');
+  if (!isRecordingStopMinutes(settings.recordingStopMinutes)) throw new Error(`Stop a recording 0–${RECORDING_STOP_MINUTES_MAX} minutes after the end.`);
   folderPath(settings.dailyFolder); folderPath(settings.weeklyFolder); folderPath(settings.ganttPeopleFolder);
   const event = eventNotePath(sample, 'Local', app, settings);
   const daily = dailyNotePath('2026-10-23', app, settings);
@@ -154,6 +156,17 @@ export class CalendarNoteSettingTab extends PluginSettingTab {
       ] }),
       this.section('agenda', () => agendaSummary(settings()), { type: 'group', heading: 'Events sidebar', items: [
         this.toggle('Keep the time of day when changing dates', 'Another date opens at the hours you were looking at. Turn it off to open each date at its first event (or 08:00). Today always opens at the current time.', 'agendaKeepTime'),
+      ] }),
+      this.section('recording', () => recordingSummary(settings()), { type: 'group', heading: 'Recording', items: [
+        this.dropdown('When the event ends', 'recordingStop', [
+          ['auto', 'Stop without asking'],
+          ['ask', 'Ask, and stop if nobody answers'],
+          ['confirm', 'Ask, and stop only when I confirm'],
+          ['never', 'Do nothing; I stop it myself'],
+        ], 'While recording, click the red button or the status bar to change when that recording stops. The question appears two minutes before the end. If a recording waits for you to stop it, the microphone stays on until you do. A change also applies to a recording already running.'),
+        { ...this.number('Stop this many minutes after the end', 'recordingStopMinutes', 0),
+          desc: '0 stops right at the end.',
+          visible: () => ['ask', 'auto'].includes(settings().recordingStop) },
       ] }),
       this.section('gantt', () => ganttSummary(settings()), { type: 'group', heading: 'Gantt', items: [
         this.text('People folder', 'Where the + button next to a [[name]] assignee creates the person\'s note.', 'ganttPeopleFolder'),
@@ -405,13 +418,14 @@ export class CalendarNoteSettingTab extends PluginSettingTab {
       });
     } };
   }
-  private number(name: string, key: 'defaultDurationMinutes' | 'syncIntervalMinutes' | 'customDays'): SettingDefinition {
+  private number(name: string, key: 'defaultDurationMinutes' | 'syncIntervalMinutes' | 'customDays' | 'recordingStopMinutes', min = 1): SettingDefinition {
     return { name, render: setting => {
       setting.addText(input => {
-        input.inputEl.type = 'number'; input.inputEl.min = '1'; input.inputEl.step = '1';
+        input.inputEl.type = 'number'; input.inputEl.min = String(min); input.inputEl.step = '1';
         input.setValue(String(this.plugin.store.state.settings[key]));
         input.inputEl.addEventListener('blur', () => {
-          const value = Number(input.getValue());
+          // An emptied field reads as 0, which some of these settings accept.
+          const value = input.getValue().trim() ? Number(input.getValue()) : NaN;
           if (value === this.plugin.store.state.settings[key]) return;
           void this.save(next => { next[key] = value; });
         });
@@ -419,7 +433,7 @@ export class CalendarNoteSettingTab extends PluginSettingTab {
       });
     } };
   }
-  private dropdown(name: string, key: 'weekMode' | 'weekStart' | 'snapMinutes' | 'eventPropertiesDefault' | 'eventClickAction' | 'miniDateClickAction' | 'mainDateClickAction' | 'monthsMinimum', values: [string, string][], desc?: string): SettingDefinition {
+  private dropdown(name: string, key: 'weekMode' | 'weekStart' | 'snapMinutes' | 'eventPropertiesDefault' | 'eventClickAction' | 'miniDateClickAction' | 'mainDateClickAction' | 'monthsMinimum' | 'recordingStop', values: [string, string][], desc?: string): SettingDefinition {
     return { name, desc, render: setting => {
       setting.addDropdown(select => {
         for (const [value, label] of values) select.addOption(value, label);

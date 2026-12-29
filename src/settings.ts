@@ -1,5 +1,5 @@
 import type { App } from 'obsidian';
-import type { EventClickAction, EventPropertiesDefault, MainDateClickAction, MiniDateClickAction, PluginSettings, ResolvedNoteSettings, WeekRules, WeekStart } from './types';
+import type { EventClickAction, EventPropertiesDefault, MainDateClickAction, MiniDateClickAction, PluginSettings, RecordingStopMode, ResolvedNoteSettings, WeekRules, WeekStart } from './types';
 import { normalizeSidebarWidth, SIDEBAR_DEFAULT_WIDTH } from './sidebar-layout';
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -22,6 +22,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   weekStart: 'locale',
   locale: 'en',
   timeZone: 'Asia/Taipei',
+  recordingStop: 'auto',
+  recordingStopMinutes: 0,
   snapMinutes: 15,
   defaultDurationMinutes: 60,
   syncIntervalMinutes: 15,
@@ -69,6 +71,8 @@ export function normalizePluginSettings(raw: unknown, fallback: PluginSettings =
     agendaKeepTime: typeof input.agendaKeepTime === 'boolean' ? input.agendaKeepTime : fallback.agendaKeepTime,
     ganttPeopleFolder: typeof input.ganttPeopleFolder === 'string' ? input.ganttPeopleFolder : fallback.ganttPeopleFolder,
     ganttConfirmWrites: typeof input.ganttConfirmWrites === 'boolean' ? input.ganttConfirmWrites : fallback.ganttConfirmWrites,
+    recordingStop: isRecordingStopMode(input.recordingStop) ? input.recordingStop : fallback.recordingStop,
+    recordingStopMinutes: isRecordingStopMinutes(input.recordingStopMinutes) ? input.recordingStopMinutes : fallback.recordingStopMinutes,
     eventPropertiesDefault: isEventPropertiesDefault(input.eventPropertiesDefault)
       ? input.eventPropertiesDefault : fallback.eventPropertiesDefault,
     eventClickAction: isEventClickAction(input.eventClickAction) ? input.eventClickAction : fallback.eventClickAction,
@@ -81,6 +85,16 @@ export const MONTHS_MINIMUM_MAX = 12;
 
 export function isMonthsMinimum(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MONTHS_MINIMUM_MAX;
+}
+
+export function isRecordingStopMode(value: unknown): value is RecordingStopMode {
+  return value === 'ask' || value === 'confirm' || value === 'auto' || value === 'never';
+}
+
+export const RECORDING_STOP_MINUTES_MAX = 720;
+
+export function isRecordingStopMinutes(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= RECORDING_STOP_MINUTES_MAX;
 }
 
 export function isEventClickAction(value: unknown): value is EventClickAction {

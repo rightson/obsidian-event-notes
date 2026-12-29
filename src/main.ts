@@ -560,6 +560,10 @@ export default class CalendarNotePlugin extends Plugin {
       ganttAction: view => this.ganttActionViews.get(view),
       editorFor: path => this.projectWriter.editorFor(path),
       format: (time, format) => dateAt(new Date(time), zone()).format(format),
+      stopRule: () => {
+        const { recordingStop, recordingStopMinutes } = this.store.state.settings;
+        return { mode: recordingStop, afterMinutes: recordingStopMinutes };
+      },
       statusBar: this.addStatusBarItem(),
     });
     this.registerInterval(window.setInterval(() => { if (this.recordingReady) recording.tick(); }, 1000));

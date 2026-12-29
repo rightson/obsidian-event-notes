@@ -1,6 +1,6 @@
 import { MarkdownView, Menu, Notice, TFile, setIcon, type App } from 'obsidian';
 import { captureMicrophone, checkMicrophone } from './audio-capture';
-import { MeetingRecorder, readSavedRecordings, type Answer, type Question, type RecordedEvent, type RecordingState } from './meeting-recorder';
+import { MeetingRecorder, readSavedRecordings, type Answer, type Question, type RecordedEvent, type RecordingState, type StopRule } from './meeting-recorder';
 
 // Waiting recordings belong to this device's microphone, so they stay out of the synced plugin data.
 const STORAGE_KEY = 'event-notes-recordings';
@@ -19,6 +19,7 @@ export interface RecordingHost {
   /** The note's open editor, if any. */
   editorFor(path: string): MarkdownView | undefined;
   format(time: number, format: string): string;
+  stopRule(): StopRule;
   statusBar: HTMLElement;
 }
 
@@ -26,7 +27,7 @@ const LOOK: Record<RecordingState | 'idle', [icon: string, title: string]> = {
   idle: ['mic', 'Record meeting'],
   armed: ['alarm-clock', 'Recording starts with the event. Click to cancel'],
   starting: ['loader', 'Starting the recording'],
-  recording: ['circle-stop', 'Recording. Click to stop'],
+  recording: ['circle-stop', 'Recording. Click to stop or to change when it stops'],
   saving: ['loader', 'Saving the recording'],
 };
 const ORDER: RecordingState[] = ['recording', 'saving', 'starting', 'armed'];
@@ -45,6 +46,7 @@ export class RecordingControls {
     const { app } = host;
     this.recorder = new MeetingRecorder({
       now: () => Date.now(),
+      stopRule: () => host.stopRule(),
       load: () => readSavedRecordings(app.loadLocalStorage(STORAGE_KEY)),
       save: list => app.saveLocalStorage(STORAGE_KEY, list.length ? list : null),
       lookup: event => host.lookup(event),
@@ -164,24 +166,25 @@ export class RecordingControls {
     const two = (value: number) => String(value).padStart(2, '0');
     const elapsed = `${two(Math.floor(seconds / 3600))}:${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
     statusBar.setText(running.length === 1 ? `● ${elapsed} ${running[0].event.title}` : `● ${running.length} recordings`);
-    statusBar.setAttr('aria-label', 'Recording. Click to stop');
+    statusBar.setAttr('aria-label', 'Recording. Click to stop or to change when it stops');
   }
 
   /** A notice does not take the focus from someone typing notes; a system notification reaches them in another app. */
-  private ask({ title, end, extended }: Question, answer: (answer: Answer) => void): () => void {
+  private ask({ title, end, ends, later, keep, stopsAt }: Question, answer: (answer: Answer) => void): () => void {
     const time = (value: number) => this.host.format(value, 'HH:mm');
     const over = Date.now() >= end;
     const text = `“${title}” ${over ? 'ended' : 'ends'} at ${time(end)}. Stop recording?`;
     const notice = new Notice(createFragment(fragment => {
       fragment.createDiv({ text });
-      fragment.createDiv({ cls: 'cn-recording-hint', text: 'Without an answer it stops 10 minutes after the end.' });
+      fragment.createDiv({ cls: 'cn-recording-hint', text: stopsAt === undefined ? 'Without an answer it keeps recording.' : `Without an answer it stops at ${time(stopsAt)}.` });
       const buttons = fragment.createDiv({ cls: 'cn-recording-answers' });
       const button = (label: string, value: Answer, cls = '') => {
         buttons.createEl('button', { text: label, cls }).addEventListener('click', () => { answer(value); });
       };
       button('Stop now', 'stop', 'mod-cta');
-      if (!over) button(`Stop at ${time(end)}`, 'at-end');
-      button(`Record until ${time(extended)}`, 'extend');
+      for (const stopAt of ends) button(`Stop at ${time(stopAt)}`, { stopAt });
+      if (keep) button('Keep recording', 'keep');
+      for (const until of later) button(`Until ${time(until)}`, { until });
     }), 0);
     let system: Notification | undefined;
     if (!activeDocument.hasFocus()) {

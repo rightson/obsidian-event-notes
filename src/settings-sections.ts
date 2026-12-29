@@ -99,6 +99,16 @@ export function agendaSummary(settings: PluginSettings): SectionSummary {
   return calm(settings.agendaKeepTime ? 'Keeps the time of day' : 'Opens each date at its first event');
 }
 
+export function recordingSummary({ recordingStop, recordingStopMinutes: minutes }: PluginSettings): SectionSummary {
+  const when = minutes ? `${plural(minutes, 'minute')} after the end` : 'at the end';
+  return calm({
+    ask: `Asks near the end · stops ${when} without an answer`,
+    confirm: 'Asks near the end · stops only when you confirm',
+    auto: `Stops ${when} without asking`,
+    never: 'Records until you stop it',
+  }[recordingStop]);
+}
+
 export function ganttSummary(settings: PluginSettings): SectionSummary {
   return calm(`People in ${settings.ganttPeopleFolder || 'the Vault root'} · ${settings.ganttConfirmWrites ? 'previews first change' : 'no preview'}`);
 }

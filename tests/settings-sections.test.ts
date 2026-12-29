@@ -4,7 +4,7 @@ import test from 'node:test';
 import { DEFAULT_SETTINGS } from '../src/settings';
 import { emptySourceCache } from '../src/history';
 import {
-  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, ribbonSummary,
+  agendaSummary, clickingSummary, diagnosticsSummary, displaySummary, eventNotesSummary, ganttSummary, monthsSummary, periodicNotesSummary, providerLabel, recordingSummary, ribbonSummary,
   readOpenSections, revealOnLookup, sectionHeading, sourceSectionKey, sourceSummary, startsOpen, subscriptionsSummary, withSectionOpen,
 } from '../src/settings-sections';
 import type { CalendarSource, PluginSettings } from '../src/types';
@@ -75,6 +75,12 @@ test('Clicking shows what an event and an empty slot do', () => {
 test('Month calendar shows the minimum months and whether it opens at startup', () => {
   assert.equal(monthsSummary(settings()).text, 'At least 3 months · added at startup');
   assert.equal(monthsSummary(settings({ monthsMinimum: 1, monthsOnStartup: false })).text, 'At least 1 month · not added at startup');
+});
+
+test('Recording shows how a recording ends', () => {
+  assert.equal(recordingSummary(settings()).text, 'Stops at the end without asking');
+  assert.equal(recordingSummary(settings({ recordingStop: 'ask', recordingStopMinutes: 10 })).text, 'Asks near the end · stops 10 minutes after the end without an answer');
+  assert.equal(recordingSummary(settings({ recordingStop: 'never' })).text, 'Records until you stop it');
 });
 
 test('Ribbon icons lists the icons that are shown', () => {

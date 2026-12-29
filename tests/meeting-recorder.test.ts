@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MeetingRecorder, readSavedRecordings, type Answer, type Question, type RecordedEvent, type SavedRecording } from '../src/meeting-recorder';
+import { MeetingRecorder, readSavedRecordings, type Answer, type Question, type RecordedEvent, type SavedRecording, type StopRule } from '../src/meeting-recorder';
 
 const at = (time: string) => Date.parse(`2026-10-22T${time}:00Z`);
 const meeting = (id = 'local|a', start = '09:00', end = '10:00'): RecordedEvent => ({
@@ -13,11 +13,13 @@ function harness(time: string, saved: SavedRecording[] = []) {
     now: at(time), saved, calendar: new Map<string, RecordedEvent | null>(), log: [] as string[], notices: [] as string[],
     question: undefined as Question | undefined, answer: undefined as ((answer: Answer) => void) | undefined,
     ended: undefined as ((reason: string) => void) | undefined, microphone: true,
+    rule: { mode: 'ask', afterMinutes: 10 } as StopRule,
     recorder: undefined as unknown as MeetingRecorder,
     async go(next: string) { h.now = at(next); h.recorder.tick(); await settle(); },
   };
   h.recorder = new MeetingRecorder({
     now: () => h.now,
+    stopRule: () => h.rule,
     load: () => h.saved,
     save: list => { h.saved = structuredClone(list); },
     lookup: event => h.calendar.get(event.id),
@@ -73,7 +75,7 @@ test('answers stop now, stop at the end, or keep recording and ask again', async
 
   const atEnd = harness('09:58');
   await atEnd.recorder.arm(meeting(), 'Note.md');
-  atEnd.answer?.('at-end');
+  atEnd.answer?.({ stopAt: at('10:00') });
   await atEnd.go('09:59');
   assert.equal(!!atEnd.question, false);
   await atEnd.go('10:00');
@@ -83,13 +85,146 @@ test('answers stop now, stop at the end, or keep recording and ask again', async
   await longer.recorder.arm(meeting(), 'Note.md');
   await longer.go('10:05');
   longer.recorder.ask('local|a');
-  longer.answer?.('extend');
+  assert.deepEqual(longer.question?.later, ['10:15', '10:25', '10:40', '11:10'].map(at));
+  longer.answer?.({ until: at('10:20') });
   await longer.go('10:15');
   assert.equal(longer.recorder.stateOf('local|a'), 'recording');
   await longer.go('10:18');
   assert.equal(longer.question?.end, at('10:20'));
   await longer.go('10:30');
   assert.deepEqual(longer.log, done);
+});
+
+test('the time an unanswered recording stops can be set', async () => {
+  const h = harness('09:58');
+  h.rule = { mode: 'ask', afterMinutes: 30 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  assert.equal(h.question?.stopsAt, at('10:30'));
+  await h.go('10:29');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  await h.go('10:30');
+  assert.deepEqual(h.log, done);
+});
+
+test('a recording that needs a confirmation goes on until it gets one', async () => {
+  const h = harness('09:58');
+  h.rule = { mode: 'confirm', afterMinutes: 10 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  assert.equal(h.question?.stopsAt, undefined);
+  await h.go('15:00');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  h.answer?.('stop'); await settle();
+  assert.deepEqual(h.log, done);
+});
+
+test('a recording can stop without a question, or later when asked to', async () => {
+  const h = harness('09:30');
+  h.rule = { mode: 'auto', afterMinutes: 5 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  await h.go('10:04');
+  assert.equal(h.question, undefined);
+  await h.go('10:05');
+  assert.deepEqual(h.log, done);
+
+  const longer = harness('09:30');
+  longer.rule = { mode: 'auto', afterMinutes: 30 };
+  await longer.recorder.arm(meeting(), 'Note.md');
+  longer.recorder.ask('local|a');
+  // Counted from the time it would have stopped, not from the end of the event.
+  assert.deepEqual(longer.question?.later, ['10:35', '10:45', '11:00', '11:30'].map(at));
+  assert.deepEqual(longer.question?.ends, [at('10:00')]);
+  longer.answer?.({ until: at('10:45') });
+  await longer.go('10:44');
+  assert.equal(longer.recorder.stateOf('local|a'), 'recording');
+  await longer.go('10:45');
+  assert.deepEqual(longer.log, done);
+});
+
+test('a recording that stops at the end can be made longer, longer again, and back', async () => {
+  const h = harness('09:30');
+  h.rule = { mode: 'auto', afterMinutes: 0 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.recorder.ask('local|a');
+  assert.deepEqual([h.question?.stopsAt, h.question?.ends], [at('10:00'), []]);
+  h.answer?.({ until: at('10:15') });
+  h.recorder.ask('local|a');
+  assert.deepEqual([h.question?.stopsAt, h.question?.ends, h.question?.later[0]], [at('10:15'), [at('10:00')], at('10:20')]);
+  h.answer?.({ until: at('10:20') });
+  await h.go('10:19');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  await h.go('10:20');
+  assert.deepEqual(h.log, done);
+
+  const back = harness('09:30');
+  back.rule = { mode: 'auto', afterMinutes: 0 };
+  await back.recorder.arm(meeting(), 'Note.md');
+  back.recorder.ask('local|a');
+  back.answer?.({ until: at('11:00') });
+  back.recorder.ask('local|a');
+  back.answer?.({ stopAt: at('10:00') });
+  await back.go('10:00');
+  assert.deepEqual(back.log, done);
+});
+
+test('with stopping turned off, only the user ends a recording', async () => {
+  const h = harness('09:30');
+  h.rule = { mode: 'never', afterMinutes: 0 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  await h.go('18:00');
+  assert.equal(h.question, undefined);
+  h.recorder.ask('local|a');
+  assert.equal(h.question!.keep, true);
+  h.answer?.('keep');
+  await h.go('19:00');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  h.recorder.ask('local|a');
+  h.answer?.('stop'); await settle();
+  assert.deepEqual(h.log, done);
+});
+
+test('a recording left to the user can still be told when to stop, or not to after all', async () => {
+  const h = harness('09:30');
+  h.rule = { mode: 'never', afterMinutes: 0 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.recorder.ask('local|a');
+  h.answer?.({ until: at('10:15') });
+  h.recorder.ask('local|a');
+  assert.equal(h.question?.stopsAt, at('10:15'));
+  h.answer?.('keep');
+  await h.go('10:20');
+  assert.equal(h.recorder.stateOf('local|a'), 'recording');
+  h.recorder.ask('local|a');
+  h.answer?.({ until: at('10:35') });
+  await h.go('10:35');
+  assert.deepEqual(h.log, done);
+});
+
+test('a stop rule chosen after its time has passed asks instead of cutting the recording off', async () => {
+  for (const mode of ['ask', 'auto'] as const) {
+    const h = harness('09:30');
+    h.rule = { mode: 'never', afterMinutes: 0 };
+    await h.recorder.arm(meeting(), 'Note.md');
+    await h.go('10:20');
+    h.rule = { mode, afterMinutes: 0 };
+    await h.go('10:21');
+    assert.equal(h.recorder.stateOf('local|a'), 'recording');
+    assert.equal(h.question?.stopsAt, at('10:23'));
+    await h.go('10:23');
+    assert.deepEqual(h.log, done);
+  }
+});
+
+test('an open question follows a changed end, so its answer holds', async () => {
+  const h = harness('09:50');
+  h.rule = { mode: 'auto', afterMinutes: 0 };
+  await h.recorder.arm(meeting(), 'Note.md');
+  h.recorder.ask('local|a');
+  h.calendar.set('local|a', meeting('local|a', '09:00', '10:30'));
+  await h.go('09:51');
+  assert.deepEqual([h.question?.stopsAt, h.question?.later[0]], [at('10:30'), at('10:35')]);
+  h.answer?.({ until: at('10:35') });
+  await h.go('10:35');
+  assert.deepEqual(h.log, done);
 });
 
 test('a rescheduled event moves its recording, and a new end is asked about again', async () => {
@@ -100,7 +235,7 @@ test('a rescheduled event moves its recording, and a new end is asked about agai
   assert.deepEqual(h.log, []);
   await h.go('10:28');
   assert.equal(h.question?.end, at('10:30'));
-  h.answer?.('at-end');
+  h.answer?.({ stopAt: at('10:30') });
   h.calendar.set('local|a', meeting('local|a', '09:30', '11:00'));
   await h.go('10:30');
   assert.equal(h.recorder.stateOf('local|a'), 'recording');
